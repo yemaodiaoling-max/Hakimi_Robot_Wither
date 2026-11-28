@@ -44,6 +44,7 @@ from desktop_pet.client_bridge import (
 )
 from desktop_pet.livehime_overlay import LivehimeServer
 from desktop_pet.local_executor import execute_approved_action
+from desktop_pet.screen_audio_capture import capture_peek_clip
 
 ASSETS_DIR = PET_DIR / "assets"
 UI_STATE_PATH = ROOT_DIR / "state" / "desktop_pet_ui.json"
@@ -935,7 +936,7 @@ class HakimiDesktopPet:
 
         cb_auto = tk.Checkbutton(
             opt_bar,
-            text="👁️ 定时看屏幕陪伴",
+            text="👁️ 定时看5s屏幕+声音",
             variable=self.var_auto_peek,
             font=("Microsoft YaHei UI", 8),
             fg="#ddd6fe",
@@ -993,7 +994,7 @@ class HakimiDesktopPet:
         self.menu.add_command(label="🫳 摸摸头 (摸头杀·滚轮亦可)", command=self.trigger_headpat)
         self.menu.add_command(label="💬 显示/隐藏快捷输入框 (点击桌宠)", command=self.toggle_mini_bar)
         self.menu.add_command(label="📜 查看完整历史记录面板", command=self.toggle_chat_panel)
-        self.menu.add_command(label="👀 立即看一眼我的屏幕并吐槽", command=self.trigger_screen_peek)
+        self.menu.add_command(label="👀 立即看5秒屏幕+声音并吐槽", command=self.trigger_screen_peek)
         self.menu.add_separator()
 
         live_menu = tk.Menu(self.menu, tearoff=0, bg="#241c38", fg="#f3e8ff", activebackground="#6d28d9")
@@ -1211,7 +1212,10 @@ class HakimiDesktopPet:
     def trigger_screen_peek(self):
         if self.busy:
             return
-        self._append_system_note("👀 哈基米正在偷看你的电脑屏幕...")
+        if self._is_waiter_active():
+            self._append_system_note("👀 哈基米正在观察你这5秒的电脑屏幕与声音...")
+        else:
+            self._append_system_note("👀 哈基米正在偷看你的电脑屏幕...")
         self._dispatch_turn(text="", mode="peek", capture_screen=True)
 
     def trigger_clear_context(self):
@@ -1227,6 +1231,17 @@ class HakimiDesktopPet:
 
         threading.Thread(target=worker, daemon=True).start()
 
+    def _is_waiter_active(self) -> bool:
+        flag_file = ROOT_DIR / "state" / "pet_agy_waiting.flag"
+        if not flag_file.exists():
+            return False
+        try:
+            raw_flag = flag_file.read_text(encoding="utf-8").strip()
+            flag_time = float(raw_flag) if raw_flag else flag_file.stat().st_mtime
+            return (time.time() - flag_time) < 10.0
+        except Exception:
+            return False
+
     def _dispatch_turn(
         self,
         text: str,
@@ -1240,10 +1255,12 @@ class HakimiDesktopPet:
         self.set_state("peek" if mode == "peek" else "thinking")
         if hasattr(self, "live_server"):
             self.live_server.update_state(anim_mode="thinking")
-        if hasattr(self, "live_server"):
-            self.live_server.update_state(anim_mode="thinking")
+        waiter_initially_active = self._is_waiter_active()
         if mode == "peek":
-            self.show_speech_bubbles(["盯——让我看看" + __import__("hakimi.core.owner", fromlist=["x"]).OWNER_SHORT + "在屏幕前鼓捣什么..."], duration_ms=8000)
+            if waiter_initially_active:
+                self.show_speech_bubbles(["盯——让我看看这5秒屏幕、顺便听听动静..."], duration_ms=10000)
+            else:
+                self.show_speech_bubbles(["盯——让我看看" + __import__("hakimi.core.owner", fromlist=["x"]).OWNER_SHORT + "在屏幕前鼓捣什么..."], duration_ms=8000)
         elif audio_b64:
             self.show_speech_bubbles(["正在听语音想回应中..."], duration_ms=12000)
         else:
@@ -1255,7 +1272,40 @@ class HakimiDesktopPet:
             client_time = local_clock_snapshot()
             img_b64, img_mime = (None, "image/jpeg")
             saved_screen_path = None
-            if capture_screen:
+            screen_frames = None
+            peek_audio = None
+            peek_duration_sec = None
+            window_titles = None
+
+            # 1. Check if Antigravity Hydrogen Waiter is active first
+            is_waiter_active = self._is_waiter_active()
+
+            if mode == "peek" and capture_screen and is_waiter_active:
+                try:
+                    mic_busy = bool(getattr(self.recorder, "is_recording", False))
+                    clip = capture_peek_clip(
+                        ROOT_DIR / "state",
+                        duration=5.0,
+                        frame_count=5,
+                        capture_system_audio=True,
+                        capture_mic_audio=not mic_busy,
+                        window_title_fn=get_active_window_title,
+                    )
+                    screen_frames = clip.get("frames") or None
+                    peek_audio = clip.get("audio") or None
+                    peek_duration_sec = clip.get("duration_sec", 5.0)
+                    window_titles = clip.get("window_titles") or None
+                    saved_screen_path = clip.get("latest_screen_path")
+                except Exception:
+                    pass
+                # Re-check waiter after 5s capture in case it went offline
+                is_waiter_active = self._is_waiter_active()
+                if not is_waiter_active and saved_screen_path:
+                    try:
+                        img_b64 = base64.b64encode(Path(saved_screen_path).read_bytes()).decode("ascii")
+                    except Exception:
+                        pass
+            elif capture_screen:
                 try:
                     img = ImageGrab.grab(all_screens=False)
                     if img.mode != "RGB":
@@ -1276,18 +1326,6 @@ class HakimiDesktopPet:
                 except Exception:
                     pass
 
-            # 1. Check if Antigravity Hydrogen Waiter is active
-            flag_file = ROOT_DIR / "state" / "pet_agy_waiting.flag"
-            is_waiter_active = False
-            if flag_file.exists():
-                try:
-                    raw_flag = flag_file.read_text(encoding="utf-8").strip()
-                    flag_time = float(raw_flag) if raw_flag else flag_file.stat().st_mtime
-                    if time.time() - flag_time < 10.0:
-                        is_waiter_active = True
-                except Exception:
-                    pass
-
             if is_waiter_active:
                 turn_id = uuid.uuid4().hex[:10]
                 pending_file = ROOT_DIR / "state" / "pet_pending_turn.json"
@@ -1305,6 +1343,13 @@ class HakimiDesktopPet:
                     "audio_mime": audio_mime,
                     "client_time": client_time,
                 }
+                if screen_frames:
+                    pending_data["screen_frames"] = screen_frames
+                    pending_data["peek_duration_sec"] = peek_duration_sec
+                if peek_audio is not None:
+                    pending_data["peek_audio"] = peek_audio
+                if window_titles:
+                    pending_data["window_titles"] = window_titles
                 tmp_pending = pending_file.with_suffix(".tmp")
                 tmp_pending.write_text(json.dumps(pending_data, ensure_ascii=False, indent=2), encoding="utf-8")
                 os.replace(tmp_pending, pending_file)
@@ -1331,6 +1376,11 @@ class HakimiDesktopPet:
                     return
 
             # Fallback to server agent if no waiter active or waiter timed out
+            if img_b64 is None and saved_screen_path:
+                try:
+                    img_b64 = base64.b64encode(Path(saved_screen_path).read_bytes()).decode("ascii")
+                except Exception:
+                    pass
             payload = {
                 "action": "chat",
                 "text": text,

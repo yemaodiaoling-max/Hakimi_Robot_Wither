@@ -151,7 +151,7 @@ async def main() -> None:
                 standing_prompt = (
                     f"{handoff_text}\n\n"
                     "【当前模式：Workflow 结构化输出】\n"
-                    "1. 如有 screen_path，先用 read_file 查看桌面截图。\n"
+                    "1. 如有 screen_path、screen_frames（5帧画面）或 peek_audio（电脑声音/麦克风 .wav），先并行用 read_file 查看/收听全部给出的媒体文件。\n"
                     "2. 不要自行运行 pet_waiter.py、pet_cli.py reply 或 pet_cli.py rotate。\n"
                     "3. 直接调用 finish 返回 JSON（bubbles, sprite, private, rotate_summary）。"
                 )
