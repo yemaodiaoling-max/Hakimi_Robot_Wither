@@ -130,6 +130,89 @@ def _resolve_qq_share(url, *, timeout=6):
     raise VideoError("QQ_MINIAPP_VIDEO_LINK_MISSING")
 
 
+_CARD_MARK = re.compile(r"\[卡片消息\]")
+_CARD_TITLE = re.compile(r"^title:[ \t]*(.+?)[ \t]*$", re.M)
+_CARD_SUMMARY = re.compile(r"^摘要:[ \t]*(?:\[QQ小程序\])?[ \t]*(.+?)[ \t]*$", re.M)
+_CARD_BILIBILI = re.compile(r"^source:[ \t]*(?:哔哩哔哩|嗶哩嗶哩|bilibili)[ \t]*$|\[QQ小程序\][ \t]*(?:哔哩哔哩|嗶哩嗶哩)", re.M | re.I)
+_GENERIC_TITLES = {"哔哩哔哩", "嗶哩嗶哩", "bilibili", "b站", "小程序"}
+
+
+def miniapp_title(text):
+    """Video title of a Bilibili mini-app card that arrived without any link.
+
+    QQ's official bot API renders such a card as text (摘要/title/preview/source)
+    and leaves out the jump URL, so the title is the only handle on the video.
+    """
+    text = html.unescape(str(text or "")[:8000])
+    if not _CARD_MARK.search(text) or not _CARD_BILIBILI.search(text):
+        return None
+    for pattern in (_CARD_TITLE, _CARD_SUMMARY):
+        for match in pattern.finditer(text):
+            title = match[1].strip()
+            if len(title) >= 4 and title.casefold() not in _GENERIC_TITLES:
+                return title[:200]
+    return None
+
+
+def _same_title(a, b):
+    import unicodedata
+    norm = lambda value: "".join(unicodedata.normalize("NFKC", html.unescape(value)).split()).casefold()
+    return norm(a) == norm(b)
+
+
+def search_title(title, *, timeout=6):
+    """Exact-title lookup on Bilibili's public search; only when a tool asks for it."""
+    import http.cookiejar
+    import urllib.parse
+    import urllib.request
+    agent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Safari/537.36"
+    jar = http.cookiejar.CookieJar()
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+    def get(url, referer):
+        request = urllib.request.Request(url, headers={"User-Agent": agent, "Referer": referer})
+        with opener.open(request, timeout=timeout) as response:
+            return json.loads(response.read(512*1024).decode("utf-8", errors="replace"))
+    try:
+        # The search endpoint answers anonymous clients that carry a buvid3 cookie.
+        spi = get("https://api.bilibili.com/x/frontend/finger/spi", "https://www.bilibili.com/")
+        for key, name in (("b_3", "buvid3"), ("b_4", "buvid4")):
+            value = (spi.get("data") or {}).get(key)
+            if isinstance(value, str) and value:
+                jar.set_cookie(http.cookiejar.Cookie(0, name, value, None, False, ".bilibili.com", True, True,
+                                                     "/", True, False, None, False, None, None, {}))
+        query = urllib.parse.urlencode({"search_type": "video", "keyword": title[:200], "page": 1})
+        body = get("https://api.bilibili.com/x/web-interface/search/type?" + query, "https://search.bilibili.com/")
+    except (OSError, ValueError) as exc:
+        raise VideoError("QQ_MINIAPP_SEARCH_UNAVAILABLE") from exc
+    for item in ((body.get("data") or {}).get("result") or [])[:20] if body.get("code") == 0 else []:
+        if not isinstance(item, dict):
+            continue
+        found = re.sub(r"<[^>]+>", "", str(item.get("title", "")))
+        bvid = str(item.get("bvid", ""))
+        if re.fullmatch(r"BV[A-Za-z0-9]{10}", bvid) and _same_title(found, title):
+            return "https://www.bilibili.com/video/" + bvid
+    return None
+
+
+def card_source(rows, message_id=None, *, timeout=6):
+    """(row, error) for the newest linkless Bilibili card, its video found by exact title.
+
+    The returned row carries the found link appended, so the normal viewing path
+    (find_url, caching, feedback) treats it like a shared link.
+    """
+    for row in reversed(rows):
+        if row.get("user_id") == "SELF" or (message_id and str(row.get("message_id")) != str(message_id)):
+            continue
+        title = miniapp_title(row.get("text", ""))
+        if not title:
+            continue
+        url = search_title(title, timeout=timeout)
+        if not url:
+            return None, "QQ_MINIAPP_TITLE_NOT_FOUND"
+        return dict(row, text=str(row.get("text", "")) + "\n[B站小程序视频：" + url + "]"), None
+    return None, None
+
+
 def normalize_cards(raw):
     def replace(match):
         if "com.tencent.multimsg" in match[0]:return match[0]

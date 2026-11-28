@@ -268,6 +268,15 @@ def run_tool(name, session_key, data, base_dir=BASE_DIR, now=None):
             row = next((row for row in reversed(rows) if row.get("user_id") != "SELF"
                         and (not selected or str(row.get("message_id")) == str(selected))
                         and find_url(row.get("text", ""))), None)
+            if not row:
+                # Linkless QQ mini-app card: exact-title lookup on Bilibili.
+                from hakimi.tools.bilibili_video import VideoError, card_source
+                try:
+                    row, problem = card_source(rows, selected, timeout=6)
+                except VideoError as exc:
+                    raise ToolError("B站搜索暂时不可用，请稍后再试") from exc
+                if problem:
+                    raise ToolError("小程序卡片没带链接，按标题也没在B站找到同名视频；可以请分享者发原视频链接")
         else:
             url = find_url(data["url"])
             row = next((row for row in rows if url and find_url(row.get("text", "")) == url), None)

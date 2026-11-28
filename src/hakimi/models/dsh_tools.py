@@ -134,6 +134,11 @@ def execute(request,claim,coordinator,base):
         rows,_=select_context(claim['payload']);url=video.find_url(data.get('url',''))
         source=next((r for r in reversed(rows) if r.get('user_id')!='SELF' and video.find_url(r.get('text',''))
                      and (not url or video.find_url(r['text'])==url) and (not data.get('message_id') or str(r.get('message_id'))==str(data['message_id']))),None)
+        if source is None and name=='video.watch_miniapp':
+            # Linkless QQ mini-app card: exact-title lookup on Bilibili.
+            try:source,problem=video.card_source(rows,data.get('message_id'),timeout=6)
+            except video.VideoError as exc:raise ValueError('B站搜索暂时不可用') from exc
+            if problem:raise ValueError('卡片没带链接，按标题也没在B站找到同名视频')
         if source is None:raise ValueError('本轮没有该视频链接')
         report=video.prepare(claim['payload'],Path(base),source=source,owner=claim['token'],
             timeout_seconds=max(1,claim['deadline']-time.time()-2),

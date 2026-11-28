@@ -110,8 +110,10 @@ def select_names(payload, names, base=None, *, hints=(), research=False):
         return any(source.get(field) for source in sources for field in fields)
     if has_value('image', 'image_path', 'image_paths', 'images', 'trusted_image_paths', 'allowed_image_paths') or re.search(r'\[CQ:image,|\[(?:群友发图|表情包图片)\(', text):
         selected.update(IMAGE)
-    from hakimi.tools.bilibili_video import BARE_BV
-    if has_value('video', 'video_url') or BARE_BV.search(text) or re.search(r'https?://(?:www\.|m\.)?(?:bilibili\.com|b23\.tv)/|\[CQ:video,', text, re.I):
+    from hakimi.tools.bilibili_video import BARE_BV, miniapp_title
+    if (has_value('video', 'video_url') or BARE_BV.search(text)
+            or re.search(r'https?://(?:www\.|m\.)?(?:bilibili\.com|b23\.tv)/|\[CQ:video,', text, re.I)
+            or any(miniapp_title(row.get('text', '')) for row in rows)):  # linkless Bilibili card
         selected.update(VIDEO)
     if has_value('available_files', 'file', 'file_id', 'file_name', 'attachments') or re.search(r'\[CQ:file,', text):
         selected.update(FILES)

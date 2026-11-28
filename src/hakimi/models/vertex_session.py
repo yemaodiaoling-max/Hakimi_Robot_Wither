@@ -375,6 +375,14 @@ class VertexSession:
                            and video.find_url(row.get('text',''))
                            and (not url or video.find_url(row['text']) == url)
                            and (not arguments.get('message_id') or str(row.get('message_id')) == str(arguments['message_id']))), None)
+            if source is None and name == 'video.watch_miniapp':
+                # QQ delivers some mini-app cards without a link: find the video by its exact title.
+                try:
+                    source, problem = video.card_source(rows, arguments.get('message_id'), timeout=min(6, max(1, timeout/4)))
+                except video.VideoError as exc:
+                    return {'error': str(exc)}
+                if problem:
+                    return {'error': problem, 'hint': '卡片没带链接，按标题也没在B站找到同名视频，可以请分享者发原视频链接'}
             if source is None:
                 return {'error': 'video_not_visible_in_current_context'}
             report = video.prepare(claim['payload'], self.cwd, timeout_seconds=timeout,
