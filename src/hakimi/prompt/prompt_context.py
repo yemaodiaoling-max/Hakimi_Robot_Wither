@@ -114,6 +114,93 @@ def _desktop_pet_continuity(base: Path, session: str, now: float) -> dict | None
             db.close()
 
 
+# Others only hear which kinds of things happened on the owner's desktop: a fixed
+# set of activity words, never the observation text itself (titles, files, people,
+# chats and research details stay on the desktop).
+_PUBLIC_DESKTOP_ACTIVITIES = (
+    (re.compile(r"游玩|打游戏|玩游戏|抽卡|抽到|主线|副本|对决"), "打游戏"),
+    (re.compile(r"B站|视频|新番|追番|番剧|直播"), "刷B站视频"),
+    (re.compile(r"科研|学习|文献|论文|推演|推导|作业|复习|公式|看书|读书"), "忙学习上的正事"),
+    (re.compile(r"部署|代码|调试|bug|GitHub|编程|写程序|开源|报错", re.I), "折腾代码"),
+    (re.compile(r"有声书|听歌|听音乐|播客"), "听有声书或歌"),
+    (re.compile(r"吃|午饭|晚饭|早饭|零食|外卖|夜宵"), "吃东西"),
+)
+_PUBLIC_DESKTOP_MAX_AGE = 8 * 3600
+
+
+def public_desktop_activities(text: str) -> list:
+    """The fixed activity words found in a desktop observation, in the order they happened."""
+    found = []
+    for pattern, phrase in _PUBLIC_DESKTOP_ACTIVITIES:
+        match = pattern.search(str(text or ""))
+        if match:
+            found.append((match.start(), phrase))
+    return [phrase for _, phrase in sorted(found)]
+
+
+def _public_desktop_moment(base: Path, now: float) -> dict | None:
+    db_path = Path(base) / "state/memory.sqlite3"
+    if not db_path.exists():
+        return None
+    db = None
+    try:
+        from hakimi.memory.store_retrieval import _DESKTOP_PRIVATE_LEAK_RE
+        db = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=1.0)
+        row = db.execute(
+            "SELECT text, at FROM records "
+            "WHERE channel='desktop_pet' AND session=? AND kind='episode' AND state='active' "
+            "AND key IN ('桌宠阶段脉络','桌宠实时想法') AND at>=? "
+            "ORDER BY (key='桌宠阶段脉络') DESC, at DESC, id DESC LIMIT 1",
+            (owner_session(), float(now) - _PUBLIC_DESKTOP_MAX_AGE),
+        ).fetchone()
+    except (OSError, sqlite3.Error, ValueError):
+        return None
+    finally:
+        if db is not None:
+            db.close()
+    if not row or not str(row[0] or "").strip():
+        return None
+    text = str(row[0])
+    if _DESKTOP_PRIVATE_LEAK_RE.search(text) or re.search(r"私聊|单聊|微信", text):
+        return None
+    activities = public_desktop_activities(text)[:3] or ["忙自己电脑上的事"]
+    when = "刚才" if max(0.0, float(now) - float(row[1] or now)) <= 5400 else "今天早些时候"
+    return {
+        "my_day": f"{when}我一直趴在{OWNER_SHORT}电脑桌面上陪他，他在" + "、".join(activities),
+        "guidance": (
+            "这是你今天自己的经历，只有这几件粗略的事。被问近况或聊到相关话题时可以第一人称顺口提一句；"
+            "对方追问他具体看了什么、玩了什么、研究什么、和谁聊天时嘴硬带过，不编细节也不细说。"
+        ),
+    }
+
+
+_VOICE_BY_BAND = {
+    "warm": "对这位熟人可以多露一点：记得对方的事、补刀后顺手给台阶、该护短就护短；嘴硬照旧，不变成顺从听话或客服腔。",
+    "neutral": "按熟人分寸嘴硬为主，吐槽完不冷场，对方真有难处时照样认真帮；不变成顺从听话或客服腔，也不刻意冷淡。",
+}
+_VOICE_BY_BAND["unknown"] = _VOICE_BY_BAND["neutral"]
+
+
+def _owner_nearby(messages, target) -> bool:
+    """Whether the owner spoke among the last few messages before someone else's turn."""
+    target_id = str((target or {}).get("message_id", ""))
+    others = [m for m in (messages or []) if isinstance(m, dict) and m.get("user_id") != "SELF"
+              and str(m.get("message_id", "")) != target_id][-8:]
+    return any(str(m.get("user_id", "")) in ADMIN_IDS or any(n in str(m.get("nickname", "")) for n in ADMIN_NAMES)
+               for m in others)
+
+
+def voice_continuity(band, session, messages, target) -> str:
+    """One voice across people: only how much of the soft side shows changes."""
+    line = _VOICE_BY_BAND.get(str(band or "unknown"))
+    if not line:
+        return ""
+    text = "你对谁都是同一只嘴硬心软的猫，区别只在软的那面露多少；" + line
+    if str(session or "").startswith("group:") and _owner_nearby(messages, target):
+        text += f"{OWNER_SHORT}刚在这串对话里说过话：转头接别人时延续同一只猫的口吻和余温，提到他可以拿他打趣或护短，不换成另一副腔调。"
+    return text
+
+
 def select_examples(profile, messages, base=BASE_DIR, limit=2):
     latest = " ".join(str(m.get("text", "")) for m in messages[-3:]).lower()
     seed = hashlib.sha256(latest.encode()).hexdigest()
@@ -419,6 +506,13 @@ def build_context(data, base=BASE_DIR, now=None, *, self_history_snapshot=None):
                 cat_identity="嘴硬心软、被他哄两句就悄悄翘尾巴的贴身小猫，省去生硬冷怼和机箱套话",
             )
             context["selected_real_dialogues"] = [dict(item) for item in _DESKTOP_PET_OWNER_EXAMPLES]
+    else:
+        voice = voice_continuity(social.get('band'), session, messages, target)
+        if voice:
+            context["voice_continuity"] = voice
+        public_pet = _public_desktop_moment(base, now)
+        if public_pet:
+            context["desktop_pet_public"] = public_pet
     from hakimi.chat.turn_text import network_allowed
     context['network_policy'] = {'allowed':network_allowed(data,base),'guidance':'本轮禁止联网时不得调用任何公开搜索、网页、视频或替代联网出口；来源追问用web.sources读取本群已送达回复的本地证据。'}
     if data.get('_web_context'):
