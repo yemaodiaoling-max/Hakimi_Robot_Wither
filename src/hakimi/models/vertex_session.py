@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import copy
+import hashlib
 from http.client import HTTPException
 import json
 import os
@@ -22,6 +23,24 @@ from urllib.request import Request, build_opener, HTTPSHandler, ProxyHandler
 
 from hakimi.core.http import NoRedirect as _NoRedirect
 from hakimi.models.tool_history import compact_contents
+
+# Byte offsets into the first prompt text. Comparing these hashes between
+# consecutive requests shows where the cacheable prefix stops matching.
+PREFIX_CUTS = (256, 1024, 2048, 4096, 8192, 16384)
+
+
+def prefix_fingerprint(payload: dict) -> dict:
+    """Short hashes of what Vertex reads first: the tool declarations and the start of the prompt."""
+    def digest(data: bytes) -> str:
+        return hashlib.sha256(data).hexdigest()[:10]
+    tools = json.dumps(payload.get('tools', []), ensure_ascii=False).encode()
+    contents = payload.get('contents') or []
+    first = contents[0] if contents and isinstance(contents[0], dict) else {}
+    text = ''.join(str(part.get('text', '')) for part in first.get('parts', ())
+                   if isinstance(part, dict)).encode()
+    return {'tools': digest(tools), 'tools_bytes': len(tools), 'contents': len(contents),
+            'text_bytes': len(text),
+            'text': {str(cut): digest(text[:cut]) for cut in PREFIX_CUTS if cut <= len(text)}}
 
 
 def _gateway_model(headers, requested):
@@ -208,6 +227,7 @@ class VertexSession:
                 result['_gateway_request_id'] = stats.get('request_id')
                 if stats.get('gateway_model'):
                     result['_gateway_model'] = stats['gateway_model']
+                result['_prefix_fingerprint'] = prefix_fingerprint(payload)
                 return result
         except TimeoutError:
             if model == 'gemini-4-hydrogen' and 'headers_ms' not in stats:
@@ -523,6 +543,8 @@ class VertexSession:
                                         'provider': value.get('_provider') or ('argon_backup' if getattr(self, '_using_backup', False) else 'vertex')})
                 if value.get('_tool_protocol'):
                     actual_requests[-1]['tool_protocol'] = value['_tool_protocol']
+                if value.get('_prefix_fingerprint'):
+                    actual_requests[-1]['prefix'] = value['_prefix_fingerprint']
                 for key in ('promptTokenCount', 'cachedContentTokenCount', 'candidatesTokenCount'):
                     count = (value.get('usageMetadata') or {}).get(key)
                     if type(count) is int and count >= 0:
