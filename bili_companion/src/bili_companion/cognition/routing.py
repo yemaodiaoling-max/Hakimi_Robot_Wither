@@ -6,6 +6,7 @@ models or price resolvers. Unknown primary charges remain reserved on fallback.
 import hmac
 import json
 import math
+import random
 import time
 from copy import deepcopy
 from decimal import Decimal
@@ -28,6 +29,8 @@ FAST_PURPOSES = {'video-selection', 'comment-reply', 'live-decision',
 VIDEO_PROFILES = {'video-selection': 'video_selection_profile', 'video-observe': 'video_hydrogen_profile'}
 NATIVE_VIDEO_ROUTE = 'video-native-observe'
 OBSERVATION_PURPOSES = {'video-observe', 'live-observe'}
+LIVE_RELAY_SHARE = 0.3
+LIVE_RELAY_MAX_SHARE = 0.45
 
 
 def flash_attempt(config, payload, validator, ledger, spend, *, audit_costs,
@@ -67,11 +70,16 @@ def flash_attempt(config, payload, validator, ledger, spend, *, audit_costs,
 
 class HydrogenRouteEngine(CognitionEngine):
     def __init__(self, *args, fallback=None, text_engine=None, claude_video_engine=None, flash_config=None,
-                 flash_spend=None, video_routes=None, legacy_engine=None, **kwargs):
+                 flash_spend=None, video_routes=None, legacy_engine=None, live_relay_engine=None,
+                 live_relay_share=LIVE_RELAY_SHARE, live_relay_random=random.random, **kwargs):
         super().__init__(*args, **kwargs)
         self.fallback = fallback
         self.text_engine = text_engine
         self.claude_video_engine = claude_video_engine
+        self.live_relay_engine = live_relay_engine
+        # Sol stays the more frequent live observer: the Hydrogen share is kept below one half.
+        self.live_relay_share = min(max(float(live_relay_share), 0.0), LIVE_RELAY_MAX_SHARE)
+        self.live_relay_random = live_relay_random
         self.flash_config = flash_config
         self.flash_spend = flash_spend
         self.video_routes = video_routes or {}
@@ -269,10 +277,49 @@ class HydrogenRouteEngine(CognitionEngine):
                     prior += tuple(json.loads(row[0]))
                 db.execute('INSERT OR REPLACE INTO cognition_routes VALUES (?,?)', (identity, json.dumps(prior)))
 
+    def _call_live_relay(self, payload, response_validator, **kwargs):
+        """Live chunks: Sol or (less often) Hydrogen on the same relay, the other one if
+        it fails, and Vertex Hydrogen only after both relay models failed."""
+        engines = [(self.claude_video_engine, 'claude_video'), (self.live_relay_engine, 'relay_hydrogen')]
+        if self.live_relay_random() < self.live_relay_share:
+            engines.reverse()
+        prior = ()
+        for engine, prefix in engines:
+            model = engine.observer_model
+            adjusted = dict(payload, generationConfig=dict(
+                payload.get('generationConfig', {}), maxOutputTokens=engine.max_output))
+            try:
+                self._apply_call_timeout(engine)
+                response, identity, counts = engine._call(model, adjusted, **kwargs)
+                self._validate_primary(response, identity, model, prefix, response_validator or _json_response)
+            except BudgetPaused as error:
+                error.request_ids = prior + tuple(getattr(error, 'request_ids', ()))
+                raise
+            except CognitionUnavailable as error:
+                prior += tuple(getattr(error, 'request_ids', ()))
+                if error.code == 'stale_child_epoch':
+                    error.request_ids = prior
+                    raise
+                continue
+            except Exception as error:
+                if prior:
+                    error.request_ids = prior + tuple(getattr(error, 'request_ids', ()))
+                raise
+            self._record_prior(identity, prior)
+            return dict(response, _accepted_observation_model=model), identity, counts
+        if self.fallback is None:
+            failure = CognitionUnavailable('live_relay_unavailable')
+            failure.request_ids = prior
+            raise failure
+        return self._call_backup(payload, response_validator, prior, **kwargs)
+
     def _call_hybrid(self, payload, *, response_validator=None, **kwargs):
         # No mutable per-request routing state: engines can be shared by threads.
         purpose = kwargs.get('purpose')
         has_media = _has_media(payload)
+        if (purpose == 'live-observe' and has_media and self.claude_video_engine is not None
+                and self.live_relay_engine is not None):
+            return self._call_live_relay(payload, response_validator, **kwargs)
         text = (self.text_engine is not None or self.media_only) and not has_media
         if text and self.text_engine is None:
             if self.fallback is None:
@@ -475,6 +522,23 @@ def claude_video_profile(config, text_settings, active_profile):
     return None
 
 
+def live_relay_profile(config, sol_profile):
+    """Hydrogen on the same relay API as the Sol live observer, taking MP4 directly.
+    The relay may issue it a separate key (its own quota), but never another endpoint."""
+    path = config.get('live_relay_hydrogen_profile')
+    if not path or sol_profile is None:
+        return None
+    try:
+        profile = load_profile(path)
+        if (profile.observer_model == HYDROGEN and profile.raw.get('single_pass')
+                and hydrogen_mp4(profile.observer_model, profile.raw.get('media_mode'))
+                and profile.base_url.rstrip('/') == sol_profile.base_url.rstrip('/')):
+            return profile
+    except (CognitionUnavailable, OSError, ValueError, TypeError, KeyError, RuntimeError):
+        return None
+    return None
+
+
 def _build_video_routes(config, ledger, memory, options):
     routes = {}
     for purpose, key in VIDEO_PROFILES.items():
@@ -581,7 +645,11 @@ def build_route(config, ledger, memory, *, persona_loader=None, bridge_store=Non
     video_routes = _build_video_routes(config, ledger, memory, paid)
     claude_video = claude_video_profile(config, text_settings, profile)
     claude_video_engine = _video_engine(claude_video, ledger, memory, paid) if claude_video else None
+    live_relay = live_relay_profile(config, claude_video) if claude_video_engine is not None else None
+    live_relay_engine = _video_engine(live_relay, ledger, memory, paid) if live_relay else None
     return HydrogenRouteEngine(client, ledger, memory, observer_model=primary,
+        live_relay_engine=live_relay_engine,
+        live_relay_share=config.get('live_relay_hydrogen_share', LIVE_RELAY_SHARE),
         decider_model=text_engine.decider_model if text_engine is not None else primary,
         price_resolver=profile.prices, fallback=fallback, text_engine=text_engine,
         claude_video_engine=claude_video_engine,
