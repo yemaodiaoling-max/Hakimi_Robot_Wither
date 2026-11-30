@@ -12,11 +12,22 @@ COOLDOWN_NOTE = '绘图正在冷却。请用自己的口吻接对方的话，本
 
 _TEXT_MARKUP = re.compile(r'\[引用[^\n]*?"\]|\[[^\]\n]*\]|<[^>\n]*>|https?://\S+|`[^`\n]*`')
 _QUOTED = re.compile(r'“[^”\n]*”|「[^」\n]*」|『[^』\n]*』|‘[^’\n]*’|"[^"\n]*"')
+_BOT_ADDRESS = re.compile(
+    r'^\s*(?:[@＠]\s*)?哈基米(?:\s*✨\s*Gemini)?(?:[，,:：\s]+|(?=请|你|帮我|画)|$)', re.I)
 _CANCEL = re.compile(
     r'(?:别|不要|不用|不必|无需|不需要|不想要|不想看|取消|先不|算了.{0,3}不)'
     r'(?:帮我|你|再|用AI|给我|急着|让你|真的|画图工具|做)?\s*(?:画(?!面|风|家|室|成|得|框|笔)|绘|出图|作画|生图|生成|重画|发图)'
     r'|(?:只|就|还是)(?:用|说|回|聊|发)?(?:文字|打字|聊画画)|(?:只要|只想要)提示词'
     r"|\b(?:do not|don't|no need to)\s+(?:draw|generate|illustrate|make an image)", re.I)
+_PAYMENT = re.compile(
+    r'(?:要|会|能|需要|是否|得)(?:我)?(?:先)?(?:收费|付费|花钱|扣费|扣钱|付钱)(?:吗|么|嘛|不|$)'
+    r'|(?:收费|付费|花钱|扣费|扣钱|付钱|免费)(?:吗|么|嘛|不)(?:[？?。!！\s]|$)'
+    r'|多少钱(?:[？?。!！\s]|$)|(?:收费|费用|价格)(?:是)?多少'
+    r'|(?:要|需|收|花|扣|付)(?:要|得|费)?多少(?:元|块|费用)'
+    r'|(?:如果|要是|若)(?:要|需|是)?(?:收费|付费|花钱|扣费|免费)'
+    r'|(?:别|不要|不能|不用|先别)(?:帮我)?(?:花钱|付费|扣费|扣钱|付钱)'
+    r'|(?:收费|付费|花钱|扣费)(?:前|的话|时).{0,8}(?:问我|确认|同意)'
+    r'|(?:等我|先让我|先要我)(?:确认|同意|批准)(?:过|了)?(?:再|才)(?:画|出图|生图|生成)')
 _REPORTED = re.compile(r'^(?:我|他|她|它|别人|群友)'
                        r'(?:刚才|之前|昨天|说|在说|准备|试过|喜欢|自己|要学|正在|画过|画了|画的)|'
                        r'^(?:[\w]{1,12})(?:说过|问过|说了|写道|让我|叫我)[：:，,]|'
@@ -27,13 +38,14 @@ _DISCUSSION = re.compile(
     r'|^(?:画画|绘画|绘图|生图|AI绘画|画图)(?:是|这种|本来|也|有点|挺|真|很|太|的|时|会|需要|好玩|好难|怎么样|$)'
     r'|的(?:教程|方法|步骤|技巧|提示词|prompt)(?:$|有哪些|有吗|是什么|怎么|怎样|如何|是啥|推荐|在哪|哪里)'
     r'|(?:会|能|可以|支持)(?:不可以|不能|不会|不会用)?(?:画图|画画|绘画|绘图|生图|生成图片|出图)(?:吗|么|嘛|不|功能)?[。!?！？]*$'
+    r'|^(?:你)?(?:会|能|可以|支持)(?:不可以|不能|不会)?(?:画|绘制)(?:吗|么|嘛|不)$'
     r'|(?:只想看|发我|给我发|找|搜索)(?:现成的|你画的|你以前画的|之前的)', re.I)
 _VERB = (r'(?:重新画|重画|画(?!蛇添足|饼|了|过|间|风|面|家|质|廊|室|展|集|法|作|师|的|得|外|图软件)'
-         r'|绘制|绘个|绘一|生(?:成)?图|(?:生成|出|做|整|弄|搓|搞)(?:出)?(?:\s*[一两几]?[张幅]|图)'
+         r'|绘制|绘个|绘一|生(?:成)?图|出(?:一)?个图(?!表)|(?:生成|出|做|整|弄|搓|搞)(?:出)?(?:\s*[一两几]?[张幅]|图)'
          r'|(?:生成|制作|设计|出|做|整|弄|搓|搞)(?=.{0,18}(?:图片|插图|插画|海报|头像|壁纸|封面|图标|logo|表情包)))')
 _ASK = re.compile(
     rf'^(?:(?:哈基米|你|那就|那|来|麻烦|劳驾|请|请你|帮忙|帮我|给我|替我|能不能|可不可以|可以|'
-    rf'能否|能|拜托|能帮我|想看你|我想看你|我想要你|我想看哈基米|我想让你|要不|要不要|试试|再|自己|来试试)[\s，,:：]*){{0,8}}'
+    rf'能否|能|拜托|能帮我|想看你|我想看你|我想要你|我想看哈基米|我想让你|要不|要不要|试试|再|自己|来试试|就)[\s，,:：]*){{0,8}}'
     rf'{_VERB}(?:\s*点|\s*一下)?(?P<subject>[^。！？\n]*)', re.I)
 _ENGLISH_ASK = re.compile(
     r'^(?:(?:please|can you|could you|would you|i want you to)\s+)*'
@@ -42,7 +54,16 @@ _ADDITIONAL_ASK = re.compile(
     r'^(?:(?:哈基米|你|请|帮我|麻烦|给我|能不能|可以|可不可以)[\s：:]*){0,6}'
     r'(?:把.{1,26}画成.{1,45}|用.{1,18}(?:画|绘制).{1,45}'
     r'|给.{1,20}(?:设计|做|制作|画)(?:一?[个张幅]|些)?(?:图片|插画|海报|头像|壁纸|封面|图标|logo|表情包))'
-    r'|^(?:我)?想(?:看|要)(?:一)?(?:张|幅)(?:(?:你|哈基米)(?:自己)?画的|原创的?).{1,40}', re.I)
+    r'|^(?:我)?想(?:看|要)(?:一)?(?:张|幅)(?:(?:你|哈基米)(?:自己)?画的|原创的?).{1,40}'
+    r'|^(?:我)?想要(?:一)?(?:张|幅)[^，,。；;]{1,40}(?:插画|插图)(?:吧|呀|呢)?$', re.I)
+_REFERENCE_ASK = re.compile(
+    r'^(?:(?:那就|那|就|你|请|麻烦|帮我|给我|能不能|能否|可以|可不可以|直接)\s*){0,8}'
+    r'(?:(?:把|将)(?:(?:刚才|上面|前面|之前).{0,18}|[这那](?:个|段话|条消息))'
+    r'画(?:出(?:来)?|一下|成(?:一?[张幅])?(?:图|图片|插画|插图))'
+    r'|(?:按|照着)(?:(?:刚才|上面|前面).{0,18}|[这那](?:段话|条消息|段内容|个思路))'
+    r'画(?:一?[张幅](?:图|画)?)?|画出来)'
+    r'(?:吧|呀|呢|行吗|可以吗)?[~～]*$')
+_NON_SUBJECT = re.compile(r'^(?:嗯+|哦+|好[的呀吧啊]?|行[的吧]?|对[的啊]?|是[的啊]?|可以|知道了|明白了|收到|谢谢|哈哈+)[。！!?？~～\s]*$')
 _FOLLOWUP = re.compile(
     r'^(?:(?:哈基米|请|麻烦|那就|那|行|好|可以)[\s，,]*){0,8}'
     r'(?:(?:再来|来|继续|重来|再整|再出|再画)(?:一)?(?:张|幅)(?:图|画)?'
@@ -55,12 +76,13 @@ _OFFLINE = re.compile(r'(?:别|不要|不用|禁止|不许|无需|勿)[^，,。�
                       r'|(?:不联网|离线)(?:画|创作|生成)|\boffline only\b'
                       r"|\b(?:do not|don't|no need to)\s+(?:use|go on|connect to)\s+(?:the\s+)?(?:internet|online)", re.I)
 _DRAW_INSTEAD = re.compile(r'(?:别|不要|不用)(?:搜|找).{0,8}(?:图|照片)[，,。！!\s]*(?:你)?(?:自己|直接)画')
-_MERGED_CANCEL = re.compile(
+_SHORT_CANCEL = re.compile(
     r'^(?:这(?:张|幅)(?:图|画)\s*)?(?:不画了|不出图了|不生成(?:图片|图)了|取消(?:了|吧)?|不用了)[。！!\s]*$')
 
 
 def _plain(text):
-    text = _TEXT_MARKUP.sub(' ', str(text)[:2400])
+    text = _TEXT_MARKUP.sub(' ', str(text or '')[:2400])
+    text = _BOT_ADDRESS.sub('', text)
     text = re.sub(r'^[\s@＠]+(?=哈基米)', '', text)
     return text.strip()
 
@@ -69,7 +91,9 @@ def _kind(text):
     # Quoted material can be a subject (e.g. draw “a valley”), but a quote
     # by itself is never an instruction.
     text = _QUOTED.sub('某主题', _plain(text))
-    if _CANCEL.search(text):
+    if text.startswith(('@', '＠')):
+        return None
+    if _CANCEL.search(text) or _SHORT_CANCEL.fullmatch(text) or _PAYMENT.search(text):
         return 'cancel'
     if not _REPORTED.search(text) and _DRAW_INSTEAD.search(text):
         return 'request'
@@ -79,8 +103,10 @@ def _kind(text):
             continue
         for clause in re.split(r'[，,]+', sentence):
             clause = clause.strip(' ：:')
-            if not clause or _DISCUSSION.search(clause):
+            if not clause or _REPORTED.search(clause) or _DISCUSSION.search(clause):
                 continue
+            if _REFERENCE_ASK.fullmatch(clause):
+                return 'reference'
             if _FOLLOWUP.fullmatch(clause):
                 return 'followup'
             match = _ASK.match(clause)
@@ -94,6 +120,52 @@ def _kind(text):
 def _nearby(earlier, later):
     first, second = earlier.get('received_at'), later.get('received_at')
     return not (isinstance(first, (float, int)) and isinstance(second, (float, int))) or 0 <= second - first <= 120
+
+
+def _directed_elsewhere(row):
+    text = str(row.get('text', ''))
+    targets = row.get('direct_targets')
+    if not isinstance(targets, (list, tuple)):
+        targets = re.findall(r'\[CQ:at,qq=([0-9]+)(?:,[^\]]*)?\]', text)
+    return (bool(targets) and str(row.get('self_id', '')) not in {str(target) for target in targets}
+            and not _BOT_ADDRESS.match(text))
+
+
+def _blocks_reference(row, target):
+    if str(row.get('user_id')) != str(target.get('user_id')) or _directed_elsewhere(row):
+        return False
+    text = row.get('text')
+    return _kind(text) == 'cancel' or bool(_OFFLINE.search(_QUOTED.sub(' ', _plain(text))))
+
+
+def _reference_subject(rows, target):
+    """A request may reuse only visible context or its own attachment."""
+    reference = str(target.get('reply_to') or '')
+    if not reference and target.get('image_paths'):
+        return target
+    mid = str(target.get('message_id', ''))
+    index = next((i for i, row in enumerate(rows) if str(row.get('message_id', '')) == mid), None)
+    if index is None:
+        return None
+    if reference:
+        matches = [i for i, row in enumerate(rows[:index]) if str(row.get('message_id')) == reference]
+        if len(matches) != 1 or any(_blocks_reference(row, target) for row in rows[matches[0]:index]):
+            return None
+        candidates = [rows[matches[0]]]
+    else:
+        author = str(target.get('user_id'))
+        candidates = [row for row in reversed(rows[max(0, index - 3):index])
+                      if str(row.get('user_id')) == author and not _directed_elsewhere(row)]
+    for row in candidates:
+        if not _nearby(row, target):
+            continue
+        if _blocks_reference(row, target):
+            return None
+        text = _plain(row.get('text'))
+        if row.get('image_paths') or (len(text) >= 2 and not _NON_SUBJECT.fullmatch(text)
+                                     and _kind(text) not in {'cancel', 'followup', 'reference'}):
+            return row
+    return None
 
 
 def request_id(session, row):
@@ -114,7 +186,7 @@ def _previous_request(rows, index, user, target, session):
         if not (index >= 2 and (drawing or _ART_QUESTION.search(text))):
             return False
         previous = rows[index - 2]
-    if str(previous.get('user_id')) != user or not _nearby(previous, target):
+    if str(previous.get('user_id')) != user or not _nearby(previous, target) or _directed_elsewhere(previous):
         return False
     if drawing:
         return bool(previous.get('message_id') and drawing[1] == request_id(session, previous))
@@ -158,12 +230,14 @@ def _merged_sources(payload, session):
 def _merged_request(rows):
     request = None
     for row in rows:
+        if _directed_elsewhere(row):
+            continue
         text = row.get('text')
         kind = _kind(text)
-        if kind == 'cancel' or _MERGED_CANCEL.fullmatch(_plain(text)):
+        if kind == 'cancel':
             request = None
         elif request is None and (
-            kind == 'request' or (
+            kind == 'request' or kind == 'reference' and _reference_subject(rows, row) or (
                 kind == 'followup' and row.get('image_paths')
                 and re.search(r'(?:就画这个|按这个(?:风格|构图)?画)', _plain(text))
             )
@@ -185,10 +259,11 @@ def requested(payload):
         return None
     if payload.get('merged_followup') is True:
         return _merged_request(_merged_sources(payload, session))
-    _, target = select_context(payload)
+    visible_rows, target = select_context(payload)
     user = str(target.get('user_id', ''))
     message = str(target.get('message_id', ''))
-    if not user or user == 'SELF' or user == str(target.get('self_id', '')) or not re.fullmatch(r'-?[0-9]{1,20}', message):
+    if (not user or user == 'SELF' or user == str(target.get('self_id', ''))
+            or not re.fullmatch(r'-?[0-9]{1,20}', message) or _directed_elsewhere(target)):
         return None
     if payload.get('reply_target_message_id') and not payload.get('listening_window'):
         if str(payload['reply_target_message_id']) != message:
@@ -200,12 +275,13 @@ def requested(payload):
         return None
     kind = _kind(target.get('text'))
     attached = bool(target.get('image_paths') and re.search(r'(?:就画这个|按这个(?:风格|构图)?画)', _plain(target.get('text'))))
-    if kind == 'request' or kind == 'followup' and (attached or _previous_request(rows, index, user, target, session)):
+    if (kind == 'request' or kind == 'reference' and _reference_subject(visible_rows, target)
+            or kind == 'followup' and (attached or _previous_request(rows, index, user, target, session))):
         # A direct cancellation appended by the requester wins over the anchor.
         for row in rows[index + 1:index + 4]:
             if str(row.get('user_id', '')) != user or not _nearby(target, row):
                 break
-            if _kind(row.get('text')) == 'cancel':
+            if not _directed_elsewhere(row) and _kind(row.get('text')) == 'cancel':
                 return None
         return target
     return None

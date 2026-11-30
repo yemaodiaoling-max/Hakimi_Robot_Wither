@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import time
+from functools import partial
 
 from hakimi.prompt.prompt_context import build_context
 from hakimi.bridge.turn_coordinator import TurnCoordinator
@@ -106,7 +107,7 @@ async def fallback_loop(load_config, base=BASE_DIR, runner=None):
             return await invoke(prompt, claim, ceiling, fb_cfg=fb_cfg)
         except FallbackError as exc:
             hint = getattr(exc, 'protocol_hint', None)
-            if (not hint or claim.get('_protocol_repaired') or
+            if (not hint or claim.get('_protocol_repaired') or claim.get('_drawing_repaired') or
                     not coordinator.check_token(claim['token'], 'dsh') or
                     claim['deadline']-time.time() < 15 or
                     not can_call(status, settings, claim)):
@@ -184,9 +185,9 @@ async def fallback_loop(load_config, base=BASE_DIR, runner=None):
                                                                    images=claim["_images"]), claim, fb_cfg=fb_cfg)
                             if result["action"] == "consult":
                                 result = await resolve_consultation(result, claim, coordinator, base, generate, status, settings)
-                            if result['action']=='tool':
-                                from hakimi.models.dsh_tools import resolve_tools
-                                result=await resolve_tools(result,claim,coordinator,base,generate,status,settings)
+                            from hakimi.models.dsh_tools import resolve_tools
+                            result = await resolve_tools(result, claim, coordinator, base,
+                                                         partial(generate, fb_cfg=fb_cfg), status, settings)
                             submission = await asyncio.to_thread(submit_fallback_result, result, claim, coordinator, base, finish=True)
                             accepted = submission['accepted']
                             status.update(state="completed" if accepted else "late_result_discarded",

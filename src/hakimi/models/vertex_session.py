@@ -459,7 +459,12 @@ class VertexSession:
         review = isinstance(claim['payload'].get('internal_review'), dict)
         from hakimi.prompt.tool_selection import (discoverable_names, remember_tools,
                                                   select_names, sticky_names)
-        from hakimi.tools.drawing_intent import TOOL as DRAW_TOOL
+        from hakimi.core.tool_log import log_tool_call
+        from hakimi.tools.drawing_intent import TOOL as DRAW_TOOL, requested as drawing_request
+        from hakimi.tools.drawing_turn import (DRAWING_REPAIR_NOTE, DRAWING_UNCONFIRMED_REPLY,
+                                               claims_completed_drawing)
+        drawing_requested = drawing_request(claim['payload']) is not None
+        drawing_repaired = drawing_cooldown = drawing_uncertain = False
         all_names = {row['name'] for row in declarations()}
         progress = getattr(self, '_carbon_progress', None)
         routing = claim.get('task_model_routing') or {}
@@ -594,12 +599,30 @@ class VertexSession:
                     raise RuntimeError('vertex_incomplete_response')
                 content = copy.deepcopy(candidate['content'])
                 self.contents.append(content)  # Preserve every part and thought signature verbatim.
-                responses = []
+                candidate_texts = [part['text'] for part in content['parts'] if 'text' in part and not part.get('thought')]
+                final_text = '\n'.join(candidate_texts)
+                unconfirmed_claim = drawing_requested and claims_completed_drawing(final_text)
+                if unconfirmed_claim:
+                    final_text = ''
+                else:
+                    texts.extend(candidate_texts)
+                responses = {}
                 retrieval.begin(content['parts'])
                 discoverable = available_names - retrieval.names if retrieval.exhausted else available_names
-                for part in content['parts']:
-                    if 'text' in part and not part.get('thought'):
-                        texts.append(part['text'])
+                parts = list(enumerate(content['parts']))
+                if DRAW_TOOL in names:
+                    # A text reply consumes the only outbox slot for this turn.
+                    last_draw = max((i for i, part in parts if part.get('functionCall', {}).get('name') == DRAW_TOOL),
+                                    default=-1)
+                    if last_draw >= 0:
+                        before, deferred = [], []
+                        for item in parts[:last_draw + 1]:
+                            if item[1].get('functionCall', {}).get('name') == 'reply.send':
+                                deferred.append(item)
+                            else:
+                                before.append(item)
+                        parts = before + deferred + parts[last_draw + 1:]
+                for index, part in parts:
                     call = part.get('functionCall')
                     if not call:
                         continue
@@ -611,6 +634,10 @@ class VertexSession:
                     try:
                         if call['name'] == DRAW_TOOL and DRAW_TOOL not in available_names:
                             output = {'error': 'drawing_not_requested'}
+                        elif (drawing_requested and call['name'] == 'reply.send'
+                              and claims_completed_drawing(call_args.get('text'))):
+                            unconfirmed_claim = True
+                            output = {'error': 'drawing_unconfirmed'}
                         elif review and call['name'] not in available_names:
                             output = {'error': 'review_tool_not_allowed'}
                         elif progress and call['name'] not in progress.delivery and (progress.calls >= 18 or progress.closing):
@@ -638,7 +665,7 @@ class VertexSession:
                     response = {'name': call['name'], 'response': compact_tool_result(output)}
                     if 'id' in call:
                         response['id'] = call['id']
-                    responses.append({'functionResponse': response})
+                    responses[index] = {'functionResponse': response}
                     ok = not output.get('error') and output.get('ok', True)
                     if call['name'] == 'tools.list' and ok:
                         requested = call_args.get('tool_name')
@@ -673,6 +700,8 @@ class VertexSession:
                         if ok:
                             submitted = True
                             break
+                        drawing_cooldown = drawing_cooldown or output.get('error') == 'drawing_cooldown'
+                        drawing_uncertain = drawing_uncertain or output.get('error') == 'drawing_submission_unconfirmed'
                         from hakimi.tools.drawing_delivery import failure_text
                         fallback = failure_text(output)
                         if fallback:
@@ -702,16 +731,28 @@ class VertexSession:
                                 or len(paths) != len(response['parts'])
                                 or notes != [f'图片来源：{path}' for path in paths]):
                             response['response'] = dict(response['response'], image_notes=notes)
-                if responses and not skipped and not submitted:
+                response_parts = [responses[index] for index in sorted(responses)]
+                if unconfirmed_claim and not (skipped or submitted):
+                    fields = {'provider': 'gemini', 'trigger_id': claim.get('trigger_id', '')}
+                    if (not drawing_repaired and not (drawing_cooldown or drawing_uncertain)
+                            and DRAW_TOOL in names and tool_remaining() > 2):
+                        drawing_repaired = True
+                        log_tool_call(self.cwd, DRAW_TOOL, 'reply_repair', **fields)
+                        self.contents.append({'role': 'user', 'parts': [*response_parts, {'text': DRAWING_REPAIR_NOTE}]})
+                        continue
+                    log_tool_call(self.cwd, DRAW_TOOL, 'reply_unconfirmed', **fields)
+                    response_parts = []
+                    if not final_text and not drawing_uncertain:
+                        final_text = DRAWING_UNCONFIRMED_REPLY
+                if response_parts and not skipped and not submitted:
                     self.context_estimate += sum(
                         estimate_tokens(json.dumps(part['functionResponse']['response'],
                                                   ensure_ascii=False, separators=(',', ':')))
-                        for part in responses)
+                        for part in response_parts)
                     if progress:
                         progress.rounds += 1
-                    self.contents.append({'role': 'user', 'parts': responses})
+                    self.contents.append({'role': 'user', 'parts': response_parts})
                     continue
-                final_text = '\n'.join(part['text'] for part in content['parts'] if 'text' in part and not part.get('thought'))
                 if final_text and not submitted and not skipped and not review:
                     if not coordinator.record_progress(claim['token']):
                         raise RuntimeError('vertex_turn_ownership_lost')
