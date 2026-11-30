@@ -42,10 +42,15 @@ def _accepted_output(response):
 
 
 def verified_profile(config):
-    from bili_companion.cognition.profile import load_profile, load_qq_flash_low_profile
+    from bili_companion.cognition.profile import load_profile
     from bili_companion.cognition.routing import _same_relay_account
 
-    primary = load_qq_flash_low_profile(config)
+    primary_path = (config.get('qq_review_original_account_profile')
+                    or config.get('qq_hydrogen_profile')
+                    or config.get('qq_flash_low_profile'))
+    if not primary_path:
+        raise ValueError('REVIEW_API_CONFIG')
+    primary = load_profile(primary_path, text_only=True)
     profile = load_profile(config.get('qq_review_sol_profile') or config['video_selection_profile'],
                            text_only=True)
     if (profile.observer_model != MODEL or profile.raw.get('wire_protocol') != 'responses'

@@ -60,7 +60,8 @@ def generate(day):
     health=availability(ROOT);dsh=health.get('mode')=='dsh' or health.get('fast') and health.get('mode')!='gemini'
     provider='gemini';raw=None
     from hakimi.models import antigravity_tasks
-    model = antigravity_tasks.settings(ROOT).get('diary')
+    from hakimi.models.vertex_model import HYDROGEN_LOW, native_model
+    model = native_model(antigravity_tasks.settings(ROOT).get('diary'))
     if model and health.get('mode') != 'dsh' and not health.get('user_paused'):
         try:
             raw = antigravity_tasks.diary_text(model, prompt, 105)
@@ -74,7 +75,7 @@ def generate(day):
         folder(ROOT).mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='diary_write_',dir=folder(ROOT)) as work:
             args=[str(Path.home()/'.local/bin/agy'),'--input-format','stream-json','--output-format','stream-json',
-                '--model',os.environ.get('HAKIMI_GEMINI_MODEL','gemini-3.8-flash-low'),'--disable-slash-commands','--print-timeout','90s']
+                '--model',native_model(os.environ.get('HAKIMI_GEMINI_MODEL',HYDROGEN_LOW)),'--disable-slash-commands','--print-timeout','90s']
             session=AgySession(args,work,environment(),timeout=105)
             try:
                 from hakimi.models.vertex_route import load,enforce_primary

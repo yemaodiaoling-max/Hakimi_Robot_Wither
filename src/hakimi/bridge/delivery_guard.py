@@ -117,6 +117,9 @@ class DeliveryGuard:
         from hakimi.features.diary_store import cleanup as cleanup_diary_pdf
         cleanup_diary_pdf(pending.get('segments',[]),self.state_path.parent.parent,
                           pending.get('reply_id',''),status)
+        from hakimi.tools.daily_report_store import cleanup as cleanup_daily_report_pdf
+        cleanup_daily_report_pdf(pending.get('segments',[]),self.state_path.parent.parent,
+                                 pending.get('reply_id',''),status)
         self.state["pending"] = {}
         self._save()
         if pending.get('provider') == 'gemini':

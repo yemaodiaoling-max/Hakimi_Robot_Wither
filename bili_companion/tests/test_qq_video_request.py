@@ -96,7 +96,7 @@ class QQVideoRequestTests(unittest.TestCase):
         self.client = Client()
         self.ledger = QQCallStore(self.database)
         self.engine = CognitionEngine(self.client,self.ledger,self.memory,single_pass=True,
-            observer_model='gemini-3.8-flash-high',decider_model='gemini-3.8-flash-high',
+            observer_model='sample-video-model',decider_model='sample-video-model',
             price_resolver=lambda *_:self.fail('QQ must not consult prices'),audit_costs=False,
             request_usd_limit='not-a-price')
         self.engine.account_id = 'hakimi-bilibili'
@@ -545,7 +545,7 @@ class QQVideoRequestTests(unittest.TestCase):
                     with lock:active-=1
             client.generate=generate
             engine=CognitionEngine(client,self.ledger,self.memory,single_pass=True,audit_costs=False,
-                observer_model='gemini-3.8-flash-high',decider_model='gemini-3.8-flash-high')
+                observer_model='sample-video-model',decider_model='sample-video-model')
             engine.account_id=self.engine.account_id
             return engine
         service=QQVideoRequests(self.database,self.memory,self.platform,self.collector,self.engine,

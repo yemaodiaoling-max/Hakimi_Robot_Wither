@@ -15,10 +15,10 @@ from urllib.parse import urlsplit
 
 from bili_companion.policy.budget import AUTONOMOUS_VIDEO_ONLY
 
-from .gateway import CognitionUnavailable, GatewayClient, HYDROGEN, NATIVE_VIDEO_MODEL, hydrogen_mp4
+from .gateway import CognitionUnavailable, GatewayClient, HYDROGEN, NATIVE_VIDEO_MODEL, INTERLEAVED_SPEECH, hydrogen_relay_video
 from .live import CognitionEngine, BudgetPaused, prices, _json_response
 from .openai_provider import OpenAICompatibleClient, reported_model_matches
-from .profile import load_flash_profile, load_profile, load_video_selection_profile
+from .profile import load_profile, load_video_selection_profile
 from .video_duty import VideoDuty
 
 PRIMARY = 'gemini-4-hydrogen-high'
@@ -33,41 +33,6 @@ LIVE_RELAY_SHARE = 0.3
 LIVE_RELAY_MAX_SHARE = 0.45
 
 
-def flash_attempt(config, payload, validator, ledger, spend, *, audit_costs,
-                  clock=time.time, timeout=90, request_limit=None, budget_lanes=None, **options):
-    from .flash_duty import FLASH_MODEL
-
-    profile = load_flash_profile(config, clock=clock)
-    maximum = profile.raw['max_output_tokens']
-    long_summary = options.get('purpose') == 'video-qq-summary' and not _has_media(payload)
-    flash_payload = dict(payload, generationConfig=dict(
-        payload.get('generationConfig', {}), maxOutputTokens=8192 if long_summary else maximum))
-    client = _profile_client(profile, require_usage=True, timeout=timeout,
-                             receipt_cost=True, long_text=long_summary)
-    if request_limit is None:
-        request_limit = Decimal(str(profile.raw.get('per_request_usd_limit', '.04')))
-    engine = CognitionEngine(client, ledger, None, observer_model=FLASH_MODEL,
-        decider_model=FLASH_MODEL, price_resolver=profile.prices, max_output_tokens=maximum,
-        clock=clock, request_usd_limit=request_limit, audit_costs=audit_costs, spend_ledger=spend,
-        call_provider=urlsplit(profile.base_url).hostname, budget_lanes=budget_lanes)
-    response, identity, counts = engine._call(FLASH_MODEL, flash_payload, **options)
-    reported = response.get('_provider_response_metadata', {}).get('reported_model')
-    code = None
-    if not reported_model_matches(FLASH_MODEL, reported):
-        code = 'flash_model_mismatch'
-    else:
-        try:
-            validator(engine, response)
-        except (ValueError, TypeError, KeyError, AttributeError) as error:
-            code = getattr(error, 'code', 'flash_content_invalid')
-    if code is not None:
-        failure = CognitionUnavailable(code)
-        failure.request_ids = (identity,)
-        failure.validation_error = code
-        raise failure
-    return dict(response, _accepted_flash_model=FLASH_MODEL), identity, counts
-
-
 class HydrogenRouteEngine(CognitionEngine):
     def __init__(self, *args, fallback=None, text_engine=None, claude_video_engine=None, flash_config=None,
                  flash_spend=None, video_routes=None, legacy_engine=None, live_relay_engine=None,
@@ -80,8 +45,6 @@ class HydrogenRouteEngine(CognitionEngine):
         # Sol stays the more frequent live observer: the Hydrogen share is kept below one half.
         self.live_relay_share = min(max(float(live_relay_share), 0.0), LIVE_RELAY_MAX_SHARE)
         self.live_relay_random = live_relay_random
-        self.flash_config = flash_config
-        self.flash_spend = flash_spend
         self.video_routes = video_routes or {}
         self.call_deadline = None
         self.legacy_engine = legacy_engine
@@ -97,6 +60,12 @@ class HydrogenRouteEngine(CognitionEngine):
         return self._call(model, payload, flash_validator=validator, **kwargs)
 
     def _call(self, model, payload, *, response_validator=None, flash_validator=None, **kwargs):
+        from .frame_speech_interleaved import conversion_scope
+
+        with conversion_scope():
+            return self._dispatch(payload, model, response_validator, flash_validator, **kwargs)
+
+    def _dispatch(self, payload, model, response_validator, flash_validator, **kwargs):
         purpose = kwargs.get('purpose')
         if purpose in self.video_routes or (purpose == 'video-observe' and NATIVE_VIDEO_ROUTE in self.video_routes):
             media = _has_media(payload)
@@ -115,7 +84,7 @@ class HydrogenRouteEngine(CognitionEngine):
         if purpose != 'video-observe':
             return (purpose,)
         relay = self.video_routes.get(purpose)
-        if relay and hydrogen_mp4(relay[0].observer_model, getattr(relay[0].client, 'media_mode', None)):
+        if relay and hydrogen_relay_video(relay[0].observer_model, getattr(relay[0].client, 'media_mode', None)):
             return purpose, NATIVE_VIDEO_ROUTE
         return NATIVE_VIDEO_ROUTE, purpose
 
@@ -210,64 +179,7 @@ class HydrogenRouteEngine(CognitionEngine):
             if response_validator is not None:
                 self._validate_content(response, identity, 'video_backup', response_validator)
             return dict(response, _accepted_observation_model=model), identity, counts
-        if self.flash_config is None:
-            return self._call_hybrid(payload, response_validator=response_validator, **kwargs)
-
-        from .flash_duty import run_flash
-
-        purpose = kwargs.get('purpose')
-        has_media = _has_media(payload)
-        lane = 'video' if purpose == 'video-qq-summary' or has_media else 'review'
-        route = self.text_engine if purpose == 'video-qq-summary' and self.text_engine else self
-        request_limit = route.request_limit if lane == 'video' else None
-        validator = flash_validator or response_validator
-        if validator is None and purpose == 'video-selection':
-            validator = _selection_validator(payload)
-        validator = validator or _json_response
-
-        def attempt(*, recovery=False):
-            # Recovery accounts directly to the durable budget store and does
-            # not inherit the ownership or cancellation of a finished request.
-            owner = self.flash_spend if recovery else self.ledger
-            options = dict(kwargs)
-            timeout = 90
-            if recovery:
-                options.pop('epoch_guard', None)
-                options.pop('parent_id', None)
-            else:
-                self._apply_call_timeout(route)
-                timeout = getattr(route.client, 'timeout', timeout)
-            try:
-                return flash_attempt(self.flash_config, payload, lambda engine, response: validator(response),
-                    owner, self.flash_spend, audit_costs=recovery or self.audit_costs,
-                    clock=self.clock, timeout=timeout, request_limit=request_limit,
-                    budget_lanes=self.budget_lanes, **options)
-            except CognitionUnavailable as failure:
-                if not recovery and getattr(failure, 'validation_error', None):
-                    with owner.database.connect(write=True) as db:
-                        db.execute('INSERT OR REPLACE INTO cognition_route_errors VALUES (?,?)',
-                                   (failure.request_ids[0], failure.validation_error))
-                raise
-
-        def hybrid(error):
-            prior = tuple(getattr(error, 'request_ids', ()))
-            try:
-                response, identity, counts = self._call_hybrid(
-                    payload, response_validator=response_validator, **kwargs)
-            except Exception as failure:
-                if prior:
-                    failure.request_ids = prior + tuple(getattr(failure, 'request_ids', ()))
-                raise
-            self._record_prior(identity, prior)
-            return response, identity, counts
-
-        if not self.audit_costs and purpose == 'video-observe' and has_media:
-            from .flash_video_recovery import launch
-            return run_flash(self.flash_config, lane, attempt, hybrid,
-                             launch_recovery=lambda generation, lease: launch(
-                                 self.flash_config, payload, generation, lease, request_limit))
-        recovery = None if lane == 'video' and not has_media else lambda: attempt(recovery=True)
-        return run_flash(self.flash_config, lane, attempt, hybrid, recovery=recovery)
+        return self._call_hybrid(payload, response_validator=response_validator or flash_validator, **kwargs)
 
     def _record_prior(self, identity, prior):
         if prior:
@@ -346,7 +258,7 @@ class HydrogenRouteEngine(CognitionEngine):
 
         primary_payload = payload
         long_summary = (self.text_engine.client.usage_panel_actual_cost if text else
-                        primary_model == PRIMARY or getattr(self.client, 'media_mode', None) == 'frames_transcript')
+                        primary_model == PRIMARY or getattr(self.client, 'media_mode', None) in {'frames_transcript', INTERLEAVED_SPEECH})
         if purpose == 'video-qq-summary' and long_summary:
             primary_payload = deepcopy(payload)
             primary_payload.setdefault('generationConfig', {})['maxOutputTokens'] = 8192
@@ -388,7 +300,7 @@ class HydrogenRouteEngine(CognitionEngine):
     def _call_backup(self, payload, response_validator, prior, **kwargs):
         fallback_payload = deepcopy(payload)
         generation = fallback_payload.setdefault('generationConfig', {})
-        generation['maxOutputTokens'] = min(generation.get('maxOutputTokens', 1536), 1536)
+        generation['maxOutputTokens'] = min(generation.get('maxOutputTokens', 1536), 1536, self.fallback.max_output)
         try:
             self._apply_call_timeout(self.fallback)
             response, identity, counts = self.fallback._call(HYDROGEN, fallback_payload, **kwargs)
@@ -479,7 +391,7 @@ def _video_engine(profile, ledger, memory, options, *, timeout=90, long_text=Fal
                              retain_frames_without_speech=raw['media_mode']=='frames_transcript')
     return CognitionEngine(client, ledger, memory, observer_model=model, decider_model=model,
         price_resolver=profile.prices, call_provider=urlsplit(profile.base_url).hostname,
-        **dict(options, max_output_tokens=min(raw['max_output_tokens'], 4096 if hydrogen_mp4(model, raw['media_mode']) else 2048),
+        **dict(options, max_output_tokens=min(raw['max_output_tokens'], 4096 if hydrogen_relay_video(model, raw['media_mode']) else 2048),
                request_usd_limit=raw.get('per_request_usd_limit', '.04')))
 
 
@@ -523,7 +435,7 @@ def claude_video_profile(config, text_settings, active_profile):
 
 
 def live_relay_profile(config, sol_profile):
-    """Hydrogen on the same relay API as the Sol live observer, taking MP4 directly.
+    """Hydrogen on the same relay API as the Sol live observer, using a verified video mode.
     The relay may issue it a separate key (its own quota), but never another endpoint."""
     path = config.get('live_relay_hydrogen_profile')
     if not path or sol_profile is None:
@@ -531,7 +443,7 @@ def live_relay_profile(config, sol_profile):
     try:
         profile = load_profile(path)
         if (profile.observer_model == HYDROGEN and profile.raw.get('single_pass')
-                and hydrogen_mp4(profile.observer_model, profile.raw.get('media_mode'))
+                and hydrogen_relay_video(profile.observer_model, profile.raw.get('media_mode'))
                 and profile.base_url.rstrip('/') == sol_profile.base_url.rstrip('/')):
             return profile
     except (CognitionUnavailable, OSError, ValueError, TypeError, KeyError, RuntimeError):
@@ -604,25 +516,18 @@ def build_route(config, ledger, memory, *, persona_loader=None, bridge_store=Non
         haiku_for_both = config.get('text_provider_profile') and models == dict.fromkeys(TEXT_MODELS, TEXT_MODELS['fast'])
         if models != TEXT_MODELS and not haiku_for_both:
             raise CognitionUnavailable('claude_text_models_invalid')
-    flash_enabled = config.get('flash_duty_profile') is not None
     use_video_profiles = has_video_profiles(config)
-    client = _profile_client(profile, require_usage=audit_costs or replacement or flash_enabled or scoped)
+    client = _profile_client(profile, require_usage=audit_costs or replacement or scoped)
     common = dict(persona_loader=persona_loader, bridge_store=bridge_store, single_pass=True,
         child_roles_enabled=False, audit_costs=audit_costs, max_output_tokens=profile.raw['max_output_tokens'],
         decision_interval=max(90, config.get('cooldown_seconds', 90)),
         request_usd_limit=profile.raw.get('per_request_usd_limit', '.04'), budget_lanes=budget_lanes)
     paid = common
-    if (replacement or text_settings is not None or flash_enabled or use_video_profiles or scoped
+    if (replacement or text_settings is not None or use_video_profiles or scoped
             or config.get('claude_video_profile')) and not audit_costs:
         # Keep QQ turn ownership separate from the monetary ledger.
         from .video_budget import video_budget
         paid = dict(common, spend_ledger=video_budget(config, lane='qq_video'))
-    fallback = None
-    if fallback_enabled:
-        fallback = CognitionEngine(GatewayClient.for_hydrogen(config), ledger, memory,
-            observer_model=HYDROGEN, decider_model=HYDROGEN, price_resolver=prices,
-            call_provider='vertex' if use_video_profiles or scoped else None,
-            **dict(paid,max_output_tokens=1536,request_usd_limit='.04'))
     text_engine = None
     if text_settings is not None:
         settings = text_settings['text_models']
@@ -647,6 +552,15 @@ def build_route(config, ledger, memory, *, persona_loader=None, bridge_store=Non
     claude_video_engine = _video_engine(claude_video, ledger, memory, paid) if claude_video else None
     live_relay = live_relay_profile(config, claude_video) if claude_video_engine is not None else None
     live_relay_engine = _video_engine(live_relay, ledger, memory, paid) if live_relay else None
+    fallback = None
+    if fallback_enabled:
+        media_limit = (live_relay.raw.get('per_request_usd_limit') if live_relay
+                       and live_relay.raw['media_mode'] == INTERLEAVED_SPEECH else None)
+        fallback = CognitionEngine(GatewayClient.for_hydrogen(config), ledger, memory,
+            observer_model=HYDROGEN, decider_model=HYDROGEN, price_resolver=prices,
+            call_provider='vertex' if use_video_profiles or scoped else None,
+            media_request_usd_limit=media_limit,
+            **dict(paid, max_output_tokens=1536, request_usd_limit='.04'))
     return HydrogenRouteEngine(client, ledger, memory, observer_model=primary,
         live_relay_engine=live_relay_engine,
         live_relay_share=config.get('live_relay_hydrogen_share', LIVE_RELAY_SHARE),
@@ -654,7 +568,5 @@ def build_route(config, ledger, memory, *, persona_loader=None, bridge_store=Non
         price_resolver=profile.prices, fallback=fallback, text_engine=text_engine,
         claude_video_engine=claude_video_engine,
         call_provider=urlsplit(profile.base_url).hostname,
-        flash_config=config if flash_enabled else None,
-        flash_spend=(ledger if audit_costs else paid['spend_ledger']) if flash_enabled else None,
         video_routes=video_routes,
-        **(paid if replacement or flash_enabled or video_routes or scoped else common))
+        **(paid if replacement or video_routes or scoped else common))

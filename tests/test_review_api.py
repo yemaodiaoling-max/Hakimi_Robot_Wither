@@ -42,15 +42,15 @@ class ReviewAPITests(unittest.TestCase):
         self.root = Path(tmp.name)
         self.key = self.root / 'api_key'
         self.key.write_text('synthetic-review-key')
-        self.flash = 'gemini-3.8-flash'
+        self.hydrogen = 'gemini-4-hydrogen'
         self.sol = 'gpt-6.2-sol'
         self.base_url = 'https://blameupstream.com/v1'
         self.url = self.base_url + '/responses'
-        self.config = dict(state_dir=str(self.root), qq_flash_low_profile=str(self.root / 'flash.json'),
+        self.config = dict(state_dir=str(self.root), qq_hydrogen_profile=str(self.root / 'hydrogen.json'),
                            qq_review_sol_profile=str(self.root / 'sol.json'))
         self.aux = self.root / 'aux_config.json'
         self.set_review_mode('companion_duty')
-        self.write_profile(self.config['qq_flash_low_profile'], self.flash, 'openai', 'max_tokens')
+        self.write_profile(self.config['qq_hydrogen_profile'], self.hydrogen, 'openai', 'max_tokens')
         self.write_profile(self.config['qq_review_sol_profile'], self.sol, 'responses', 'max_output_tokens')
         self.value = dict(status='completed', model=self.sol + '-2026-11-20',
                           output=[dict(type='message', role='assistant', status='completed',
@@ -91,15 +91,14 @@ class ReviewAPITests(unittest.TestCase):
                    verification={model: verification}, price_source='operator_tariff', prices={model: price})
         Path(path).write_text(json.dumps(raw))
 
-    def test_primary_429_falls_back_to_sol_on_same_account_and_settles_fee(self):
+    def test_sol_on_same_account_settles_fee_without_flash_inference(self):
         result = runtime.classify('依据给定事件返回JSON\n{"text":"不要忘记约定"}', self.root)
         self.assertEqual(result, {'items': []})
-        self.flash_opener.open.assert_called_once()
+        self.flash_opener.open.assert_not_called()
         self.sol_opener.open.assert_called_once()
-        flash_request = self.flash_opener.open.call_args.args[0]
         request = self.sol_opener.open.call_args.args[0]
         self.assertEqual(request.full_url, self.url)
-        self.assertEqual(request.get_header('Authorization'), flash_request.get_header('Authorization'))
+        self.assertEqual(request.get_header('Authorization'), 'Bearer ' + self.key.read_text())
         payload = json.loads(request.data)
         self.assertEqual(payload['model'], self.sol)
         self.assertEqual(payload['reasoning']['effort'], 'low')
@@ -116,7 +115,7 @@ class ReviewAPITests(unittest.TestCase):
         rows = {row['id']: row for row in video_budget(self.config, lane='review').entries()}
         settled = rows.pop(metadata['review_request_id'])
         self.assertEqual((settled['lane'], settled['state'], settled['actual']), ('review', 'settled', 420))
-        self.assertEqual([row['state'] for row in rows.values()], ['unknown'])
+        self.assertFalse(rows)
 
     def test_explicit_sol_only_supports_configured_and_legacy_companion(self):
         for legacy in (False, True):
@@ -154,7 +153,7 @@ class ReviewAPITests(unittest.TestCase):
     def test_application_budget_denial_prevents_external_calls(self):
         self.config['daily_usd'] = '.000001'
         self.assert_sol_error('REVIEW_BUDGET_PAUSED')
-        with self.assertRaisesRegex(runtime.ReviewAPIError, '^REVIEW_API_QUOTA$'):
+        with self.assertRaisesRegex(runtime.ReviewAPIError, '^REVIEW_BUDGET_PAUSED$'):
             runtime.classify('return JSON', self.root)
         self.flash_opener.open.assert_not_called()
         self.sol_opener.open.assert_not_called()

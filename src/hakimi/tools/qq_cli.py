@@ -519,6 +519,27 @@ def _cmd_call(args):
         except (ValueError,RuntimeError) as exc:raise ToolError(str(exc)) from exc
         print('成功')
         return
+    if name == 'daily_report.read':
+        from hakimi.tools.daily_report_store import read_report
+        try:
+            row = read_report(BASE_DIR, data.get('day'))
+        except ValueError as exc:
+            raise ToolError(str(exc)) from exc
+        print(json.dumps(row, ensure_ascii=False))
+        return
+    if name == 'daily_report.send':
+        from hakimi.tools.daily_report_intent import mark_delivered
+        from hakimi.tools.daily_report_store import submit_send, wait_sent
+        try:
+            result = submit_send(TurnCoordinator(BASE_DIR), args.turn, 'gemini', data.get('day'), BASE_DIR, text=data.get('text'))
+            if not result['accepted']:
+                raise ValueError(result['reason'])
+            wait_sent(BASE_DIR, result['reply_id'])
+            mark_delivered(BASE_DIR, args.session, result['day'])
+        except (ValueError, RuntimeError) as exc:
+            raise ToolError(str(exc)) from exc
+        print('成功')
+        return
     if name == 'math.send':
         from hakimi.tools.math_render import submit, wait_sent
         try:

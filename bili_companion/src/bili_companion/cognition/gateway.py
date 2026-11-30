@@ -13,7 +13,9 @@ import urllib.request
 
 HYDROGEN = 'gemini-4-hydrogen'
 NATIVE_VIDEO_MODEL = 'gemini-3.5-flash-lite'
-MODELS = {NATIVE_VIDEO_MODEL, 'gemini-3.8-flash', HYDROGEN}
+MODELS = {NATIVE_VIDEO_MODEL, HYDROGEN}
+RETIRED_MODEL = re.compile(r'(?:^|[/:])gemini[-_.]3[._-]8[-_.]flash(?:$|[-_.:/])', re.I)
+INTERLEAVED_SPEECH = 'interleaved_speech'
 BASE_URL = 'https://127.0.0.1:18765'
 NATIVE_VIDEO_SOURCES = {'video': 'native-video-frames', 'audio': 'native-video-audio'}
 
@@ -26,6 +28,20 @@ class CognitionUnavailable(RuntimeError):
     def __init__(self, code='model_unavailable'):
         self.code = code
         super().__init__(code)
+
+
+def retired_model(model):
+    return isinstance(model, str) and RETIRED_MODEL.search(model) is not None
+
+
+def reject_retired_model(model):
+    if retired_model(model):
+        raise CognitionUnavailable('provider_model_retired')
+
+
+def hydrogen_relay_video(model, media_mode):
+    return hydrogen_mp4(model, media_mode) or (
+        model in {HYDROGEN, 'gemini-4-hydrogen-high'} and media_mode == INTERLEAVED_SPEECH)
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -50,6 +66,7 @@ class GatewayClient:
         self.rejected_fields = ()
 
     def _request(self, model, method, payload):
+        reject_retired_model(model)
         if model not in MODELS or method not in {'countTokens', 'generateContent'}:
             raise ValueError('unsupported model or method')
         try:
@@ -134,24 +151,80 @@ class GatewayClient:
             remote = [{'role':'user', 'parts':[{'text':'.'}]}]
         return remote, local
 
+    def prepare_payload(self, model, payload):
+        if model != HYDROGEN or '_prepared_hydrogen_media' in payload:
+            return payload
+        if not any(part.get('inlineData', {}).get('mimeType') == 'video/mp4'
+                   for content in payload.get('contents', []) for part in content.get('parts', [])):
+            return payload
+        from .frame_speech_interleaved import SYSTEM_NOTE, inline_media_parts
+
+        contents = []
+        # Count original textual instructions locally plus the converter's
+        # conservative bound for every image, audio block and generated label.
+        instruction = payload.get('systemInstruction', {})
+        upper = len(json.dumps(instruction, ensure_ascii=False).encode('utf-8'))
+        upper += len(SYSTEM_NOTE.encode('utf-8')) + 1024
+        media_sources = {'video': 'local-timestamped-frames', 'audio': 'unavailable'}
+        for content in payload.get('contents', []):
+            parts = []
+            for part in content.get('parts', []):
+                blob = part.get('inlineData', {})
+                if blob.get('mimeType') != 'video/mp4':
+                    upper += len(json.dumps(part, ensure_ascii=False).encode('utf-8'))
+                    parts.append(part)
+                    continue
+                timeline, media_upper, speech = inline_media_parts(blob)
+                upper += media_upper
+                if speech:
+                    media_sources['audio'] = 'local-wenet-interval-transcript'
+                for block in timeline:
+                    kind = block['type']
+                    if kind == 'text':
+                        parts.append({'text': block['text']})
+                    elif kind == 'image_url':
+                        data = block['image_url']['url'].removeprefix('data:image/jpeg;base64,')
+                        parts.append({'inlineData': {'mimeType': 'image/jpeg', 'data': data}})
+                    elif kind == 'input_audio':
+                        parts.append({'inlineData': {'mimeType': 'audio/wav', 'data': block['input_audio']['data']}})
+                    else:
+                        raise CognitionUnavailable('video_timeline_invalid')
+            contents.append(dict(content, parts=parts))
+        generation = dict(payload.get('generationConfig', {}))
+        generation.setdefault('thinkingConfig', {'thinkingLevel': 'LOW'})
+        return dict(payload, contents=contents, systemInstruction=dict(instruction, parts=[
+            *instruction.get('parts', []), {'text': SYSTEM_NOTE}]), generationConfig=generation,
+            _prepared_hydrogen_media={'sources': media_sources, 'input_upper': upper})
+
     def count_tokens(self, model, payload):
-        request = {key:value for key,value in payload.items()
-            if key in {'contents','systemInstruction','generationConfig'}}
-        local = 0
-        if type(request.get('contents')) is list:
-            request['contents'], local = self._local_media_tokens(request['contents'])
-        result = self._request(model, 'countTokens', request)
-        total = result.get('totalTokens')
-        if type(total) is not int or not 0 <= total <= 200_000:
-            raise CognitionUnavailable('model_token_count_invalid')
-        total += local
+        payload = self.prepare_payload(model, payload)
+        media = payload.get('_prepared_hydrogen_media')
+        if media is not None:
+            total = media['input_upper']
+        else:
+            request = {key:value for key,value in payload.items()
+                if key in {'contents','systemInstruction','generationConfig'}}
+            local = 0
+            if type(request.get('contents')) is list:
+                request['contents'], local = self._local_media_tokens(request['contents'])
+            result = self._request(model, 'countTokens', request)
+            total = result.get('totalTokens')
+            if type(total) is not int or not 0 <= total <= 200_000:
+                raise CognitionUnavailable('model_token_count_invalid')
+            total += local
         if total > 200_000:
             raise CognitionUnavailable('model_token_count_invalid')
         return total
 
     def generate(self, model, payload):
+        payload = self.prepare_payload(model, payload)
+        media = payload.get('_prepared_hydrogen_media')
+        if media is not None:
+            payload = {key: value for key, value in payload.items() if key != '_prepared_hydrogen_media'}
         result = self._request(model, 'generateContent', payload)
-        if model == NATIVE_VIDEO_MODEL and any(
+        if media is not None:
+            result['_media_sources'] = media['sources']
+        elif model == NATIVE_VIDEO_MODEL and any(
             part.get('inlineData', {}).get('mimeType') == 'video/mp4'
             for content in payload.get('contents', []) for part in content.get('parts', [])
         ):

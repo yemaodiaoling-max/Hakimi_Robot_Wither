@@ -88,17 +88,11 @@ def active_text_models(config):
             return route[1]
         return None
 
-    if config.get('qq_flash_low_profile'):
-        return {'qq': active_preference('qq', 'qq') or FLASH_LOW_MODEL, 'review': FLASH_LOW_MODEL}
-    flash_modes = duty_modes(config)
     active = {}
     for lane in ('qq', 'review'):
         model = active_preference(lane, lane)
-        if not model:
-            if lane == 'review' and config.get('qq_review_sonnet_profile'):
-                model = active_preference('review_haiku', lane)
-            elif flash_modes.get(lane) == 'flash':
-                model = FLASH_MODEL
+        if not model and lane == 'review':
+            model = active_preference('review_haiku', lane)
         if model:
             active[lane] = model
     return active
@@ -113,23 +107,12 @@ def run_text_duty(config, lane, generate, standby, *, allow_hydrogen=True):
         return run_flash(config, lane, lambda: generate(model, False), fallback,
                          recovery=lambda: generate(model, True), duty_profile=profile)
 
-    if config.get('qq_flash_low_profile') and lane in ('qq', 'review'):
-        def flash_low(_):
-            return generate(FLASH_LOW_MODEL, False)
-        if lane == 'qq' and allow_hydrogen:
-            return with_profile(preferred_text_duty(config, 'qq'), flash_low)
-        return flash_low(None)
-
-    def with_flash(_):
-        return run_flash(config, lane, lambda: generate(FLASH_MODEL, False), standby,
-                         recovery=lambda: generate(FLASH_MODEL, True))
-
     def with_haiku(_):
         return with_profile(preferred_text_duty(config, 'review_haiku'), standby)
 
     if lane == 'qq' and not allow_hydrogen:
-        return with_flash(None)
-    fallback = with_haiku if lane == 'review' and config.get('qq_review_sonnet_profile') else with_flash
+        return standby(None)
+    fallback = with_haiku if lane == 'review' else standby
     return with_profile(preferred_text_duty(config, lane), fallback)
 
 

@@ -421,11 +421,16 @@ class OfficialAdapter:
                 try:
                     info = await self.api.upload_file(group,path,kind,private=True) if private else await self.api.upload_file(group,path,kind)
                 except OfficialError as exc:
-                    if (exc.ambiguous or exc.code not in {'HTTP_40093003','API_40093003'}
-                            or not re.fullmatch(r'diary_export_[0-9a-f]{32}\.pdf',path.name)):
+                    from hakimi.tools.daily_report_store import PDF_NAME_RE as DAILY_REPORT_PDF_RE, render_fallback_images
+                    is_diary = bool(re.fullmatch(r'diary_export_[0-9a-f]{32}\.pdf',path.name))
+                    is_report = bool(DAILY_REPORT_PDF_RE.fullmatch(path.name))
+                    if exc.ambiguous or exc.code not in {'HTTP_40093003','API_40093003'} or not (is_diary or is_report):
                         raise
-                    from hakimi.features.diary_store import latest_image
-                    image=await asyncio.to_thread(latest_image,self.base,session)
+                    if is_report:
+                        image=await asyncio.to_thread(render_fallback_images,self.base,session,path.name)
+                    else:
+                        from hakimi.features.diary_store import latest_image
+                        image=await asyncio.to_thread(latest_image,self.base,session)
                     info=await self.api.upload_image(group,image,private=True) if private else await self.api.upload_image(group,image)
                     sent_text=f'[CQ:image,file={image.as_uri()},sub_type=0]'
                 body = {"msg_type": 7, "media": {"file_info": info}}

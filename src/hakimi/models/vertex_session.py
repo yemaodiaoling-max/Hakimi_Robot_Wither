@@ -579,7 +579,7 @@ class VertexSession:
                     # A complete late reply restores normal waiting next turn;
                     # this turn remains owned by dsh, with no duplicate QQ send.
                     parts = (value.get('candidates') or [{}])[0].get('content', {}).get('parts', [])
-                    ready = any(part.get('functionCall', {}).get('name') in {'members.mention','reply.send','math.send','files.send','chat.export','diary.export'}
+                    ready = any(part.get('functionCall', {}).get('name') in {'members.mention','reply.send','math.send','files.send','chat.export','diary.export','daily_report.send'}
                                 or (part.get('text') and not part.get('thought')) for part in parts)
                     if ready:
                         from hakimi.models.provider_health import ProviderHealth
@@ -682,7 +682,7 @@ class VertexSession:
                                 raise RuntimeError('vertex_reply_submission_failed')
                             submitted = True
                             break
-                    elif call['name'] in {'reply.send','math.send','files.send','chat.export','diary.export'} and ok:
+                    elif call['name'] in {'reply.send','math.send','files.send','chat.export','diary.export','daily_report.send'} and ok:
                         submitted = True
                     if call['name'] == 'reply.skip' and ok:
                         skipped = True

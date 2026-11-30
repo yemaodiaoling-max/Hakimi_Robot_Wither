@@ -63,6 +63,7 @@ FEEDBACK_INSTRUCTION = (
     '摘记使用客观叙述，不称呼群友、不代写答复或给建议。'
     'context 的 sequence 是发言顺序，reply_to 指向引用；current_question 和 video_source 标出提问和分享。'
     'qq_prior_messages 是 QQ 随提及附带的前文，quotes 是引用，未标明的作者保持未知。'
+    'local-wenet-interval-transcript \u63d0\u4f9b\u5bf9\u5e94\u65f6\u6bb5\u7684 WeNet \u53f0\u8bcd\u8f6c\u5199\u3002'
     'native-video-audio 是直接听到的原声；local-wenet-transcript 只支持识别出的台词。'
     '画面和聊天不能证实声音。结合 missing_modalities、unobserved_intervals 与实际观察交代重要缺口。'
     '只返回 JSON：{"status":"extracted","video_notes":"摘记正文","evidence_indices":[0],"screenshot":null}。'
@@ -149,7 +150,7 @@ def feedback_data(report, request):
                                modality=item['modality'], text=item['text'][:chars])
             version = str(item.get('version', ''))
             for source in ('local-timestamped-frames', 'static-.2fps-low', 'local-wenet-transcript',
-                           'native-video-audio', 'native-video-frames'):
+                           'local-wenet-interval-transcript', 'native-video-audio', 'native-video-frames'):
                 if f':{source}:' in version:
                     observation['source'] = source
                     break

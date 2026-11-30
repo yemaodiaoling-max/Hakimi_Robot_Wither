@@ -5,7 +5,8 @@ from hakimi.tools.drawing_intent import TOOL as DRAW_TOOL, offered as offer_draw
 IMAGE = {'images.list', 'image.read', 'stickers.collect'}
 VIDEO = {'video.watch', 'video.watch_miniapp'}
 FILES = {'files.list', 'files.send', 'chat.export', 'diary.export'}
-OPTIONAL = IMAGE | VIDEO | FILES | {'voice.speak', 'voice.read', 'voice.hum', 'video.watch_attachment', DRAW_TOOL}
+DAILY_REPORT = {'daily_report.read', 'daily_report.send'}
+OPTIONAL = IMAGE | VIDEO | FILES | DAILY_REPORT | {'voice.speak', 'voice.read', 'voice.hum', 'video.watch_attachment', DRAW_TOOL}
 ON_DEMAND = {'diary.read', 'memory.graph', 'memory.social', 'runtime.status'}
 REVIEW = {'memory.read', 'memory.search', 'memory.graph', 'memory.social',
           'memory.social_append', 'reply.skip', 'turn.failure', 'tools.list'}
@@ -125,6 +126,12 @@ def select_names(payload, names, base=None, *, hints=(), research=False):
         selected.add('diary.export')
     if FILE_REQUEST.search(current):
         selected.update(FILES - {'diary.export'})
+    if DAILY_REPORT & set(hints):
+        selected.update(DAILY_REPORT)
+    elif not research:
+        from hakimi.tools.daily_report_intent import tools_suggested
+        if tools_suggested(payload, base):
+            selected.update(DAILY_REPORT)
     if not research:
         selected.difference_update(ON_DEMAND)
         selected.update(ON_DEMAND.intersection(hints))

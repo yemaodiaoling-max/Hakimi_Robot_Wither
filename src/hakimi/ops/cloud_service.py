@@ -58,6 +58,7 @@ def generate(prompt,coordinator,claim):
     """Reuse a bounded conversation per QQ session; one native process stays live."""
     global _SESSION,_SESSION_SIGNATURE
     from hakimi.models import vertex_route
+    from hakimi.models.vertex_model import HYDROGEN_LOW, native_model, vertex_model
     route=vertex_route.load(RUNTIME)
     from hakimi.models import antigravity_tasks
     routing = claim.get('task_model_routing')
@@ -66,12 +67,21 @@ def generate(prompt,coordinator,claim):
         if routing:
             claim = dict(claim, task_model_routing=routing)
     if routing and routing.get('provider') == 'antigravity':
-        return antigravity_tasks.run_chat(prompt, coordinator, claim, RUNTIME,
-                                          environment(), INTERNAL_REVIEW_TIMEOUT)
+        review_turn = isinstance(claim.get('payload'), dict) and isinstance(claim['payload'].get('internal_review'), dict)
+        tid = claim.get('trigger_id') or (claim.get('payload') or {}).get('trigger_id')
+        if review_turn or antigravity_tasks.reserve_complex_quota(ROOT, tid):
+            return antigravity_tasks.run_chat(prompt, coordinator, claim, RUNTIME,
+                                              environment(), INTERNAL_REVIEW_TIMEOUT)
+        routing = antigravity_tasks.routing(ROOT, claim.get('payload', {}), route)
+        if routing:
+            claim = dict(claim, task_model_routing=routing)
+        elif route.enabled:
+            routing = {'model': route.model, 'reason': 'complex_quota_exhausted'}
+            claim = dict(claim, task_model_routing=routing)
     from hakimi.models.scoped_session import ScopedSession
     if route.enabled:
         vertex_route.enforce_primary(RUNTIME,route=route)
-        selected_model = routing['model']
+        selected_model = vertex_model(routing['model'])
         args=[str(Path.home()/'.local/bin/agy'),'--input-format','stream-json',
               '--output-format','stream-json','--model',selected_model,'--effort','low',
               '--disable-slash-commands','--print-timeout','420s']
@@ -85,7 +95,7 @@ def generate(prompt,coordinator,claim):
         state_dir=ROOT/('state/gemini_vertex_direct_3_5_lite_v1' if route.model=='gemini-3.5-flash-lite' else 'state/gemini_vertex_direct_v1')
         signature=('vertex_direct',str(route.gateway_directory),selected_model,str(state_dir))
     else:
-        model=os.environ.get('HAKIMI_GEMINI_MODEL','gemini-3.8-flash-low')
+        model=native_model(os.environ.get('HAKIMI_GEMINI_MODEL',HYDROGEN_LOW))
         args=[str(Path.home()/'.local/bin/agy'),'--input-format','stream-json',
               '--output-format','stream-json','--model',model,
               '--disable-slash-commands','--print-timeout','420s']
@@ -374,6 +384,11 @@ def diary_worker():
     os.execve(sys.executable,[sys.executable,'-m','hakimi.features.diary_daily'],dict(environment(),HAKIMI_ROOT=str(ROOT),HAKIMI_BASE=str(ROOT)))
 
 
+def daily_report_worker():
+    os.chdir(ROOT)
+    os.execve(sys.executable,[sys.executable,'-m','hakimi.features.daily_report_job'],dict(environment(),HAKIMI_ROOT=str(ROOT),HAKIMI_BASE=str(ROOT)))
+
+
 def help_worker():
     os.chdir(ROOT)
     os.execve(sys.executable,[sys.executable,'-m','hakimi.features.codex_help_service','serve'],dict(environment(),HAKIMI_ROOT=str(ROOT),HAKIMI_BASE=str(ROOT)))
@@ -381,7 +396,7 @@ def help_worker():
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
-    parser.add_argument('service',choices=['worker','agent','help','diary'])
+    parser.add_argument('service',choices=['worker','agent','help','diary','daily-report'])
     args=parser.parse_args()
     os.umask(0o077)
-    {'worker':worker,'agent':agent,'help':help_worker,'diary':diary_worker}[args.service]()
+    {'worker':worker,'agent':agent,'help':help_worker,'diary':diary_worker,'daily-report':daily_report_worker}[args.service]()

@@ -28,7 +28,7 @@ class ProviderProfileTests(unittest.TestCase):
         self.now=datetime(2026,11,2,tzinfo=timezone.utc).timestamp()
         self.path=self.root/'profile.json';self.key=self.root/'private-provider.key'
         self.key.write_text('synthetic-test-key')
-        self.model='gemini-3.8-flash-high'
+        self.model='sample-video-model'
         self.raw=dict(version=1,activated=True,provider='openai_compatible',base_url='https://provider.example/v1',
             api_key_file=str(self.key),observer_model=self.model,decider_model=self.model,supervisor_model=self.model,
             ledger_currency='USD',child_roles_enabled=True,reasoning_effort='low',reasoning_override_verified=False,
@@ -77,6 +77,24 @@ class ProviderProfileTests(unittest.TestCase):
             elif mutation=='underpriced':value['prices'][self.model]['input_usd_per_million']='.001'
             else:value['verification'][self.model][mutation]=False
             with self.subTest(mutation=mutation),self.assertRaises(CognitionUnavailable):self.profile(value)
+
+    def test_interleaved_video_requires_audio_transcript_and_matching_tariff(self):
+        value = deepcopy(self.raw)
+        value.update(media_mode='interleaved_speech')
+        proof = value['verification'][self.model]
+        proof.update(media_mode=value['media_mode'], speech_transcript=True)
+        value['prices'][self.model]['input_modalities'] = ['text', 'image', 'audio']
+        self.assertEqual(self.profile(value).raw['media_mode'], 'interleaved_speech')
+        proof['speech_transcript'] = False
+        with self.assertRaisesRegex(CognitionUnavailable, 'provider_capabilities_unverified'):
+            self.profile(value)
+
+    def test_retired_model_cannot_be_reactivated_by_old_profile(self):
+        value = deepcopy(self.raw)
+        for role in ('observer_model', 'decider_model', 'supervisor_model'):
+            value[role] = 'provider/gemini-3.8-flash-high'
+        with self.assertRaisesRegex(CognitionUnavailable, 'provider_model_retired'):
+            self.profile(value)
 
     def test_review_expiry_and_unknown_model_never_use_legacy_prices(self):
         profile=self.profile()

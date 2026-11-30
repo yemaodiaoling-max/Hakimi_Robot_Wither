@@ -38,6 +38,7 @@ from hakimi.core.time_tool import clock_snapshot
 from hakimi.features import diary_store
 from hakimi.memory.memory_store import store as get_memory_store
 from hakimi.models import vertex_route
+from hakimi.models.vertex_model import retired_flash
 from hakimi.prompt.prompt_budget import estimate_tokens
 from hakimi.tools.bot_tools import calculate
 
@@ -398,6 +399,7 @@ def _raw_call_vertex_gemini(contents: list, tools: list | None = None, model: st
     }
     if tools:
         payload["tools"] = [{"functionDeclarations": tools}]
+    model = DEFAULT_MODEL if retired_flash(model) else model
     req = Request(
         f"{origin}/v1beta/models/{model}:streamGenerateContent?alt=sse",
         data=json.dumps(payload).encode("utf-8"),
@@ -455,7 +457,7 @@ def _call_vertex_gemini(contents: list, tools: list | None = None, model: str = 
         elif isinstance(exc, TimeoutError):
             is_retryable = True
         if is_retryable and model == "gemini-4-hydrogen":
-            return _raw_call_vertex_gemini(contents, tools=tools, model="gemini-3.8-flash", timeout=timeout)
+            return _raw_call_vertex_gemini(contents, tools=tools, model="gemini-3.5-flash-lite", timeout=timeout)
         raise
 
 

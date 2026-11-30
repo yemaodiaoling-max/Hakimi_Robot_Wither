@@ -16,7 +16,7 @@
 |---|---|---|---|
 | core | `pip install -e .` | `hakimi-gateway`、`hakimi-memory-console`；装了 `[vector]` 时加 `hakimi-memory-embedding` | — |
 | qq | `pip install -e .[qq]` | `hakimi-worker`（收发）、`hakimi-agent`（生成回复）、`hakimi-diary.timer`；仅当在设置中显式开启运维插件时加 `hakimi-help`、`hakimi-terra-watch.timer` | 否 |
-| video | `pip install -e .[video] -e ./bili_companion[auth]` + `ffmpeg` | `hakimi-bilibili-watcher`、`hakimi-memory-bridge.timer` | 否（没装 QQ 时摘要只写入内核记忆） |
+| video | `pip install -e .[video] -e ./bili_companion[auth]` + `ffmpeg` + a C++ compiler (`build-essential` on Debian/Ubuntu) when the video package includes the timeline helper | `hakimi-bilibili-watcher`、`hakimi-memory-bridge.timer` | 否（没装 QQ 时摘要只写入内核记忆） |
 | pet | Windows 上 `pip install -e .[pet]` | 无常驻服务：桌宠启动时按需拉起 `desktop_pet_agent.py` | 否 |
 
 `deploy/install.sh --modules ...` 会按上表安装依赖并注册服务；`hakimi modules units` 打印当前启用模块需要的服务。

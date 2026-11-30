@@ -11,6 +11,7 @@ from urllib.request import HTTPSHandler, ProxyHandler, Request, build_opener
 
 from hakimi.models import aux_config
 from hakimi.models.argon_session import NoAvailableAccounts, chat_request, chat_tools, messages
+from hakimi.models.vertex_model import native_model, retired_flash
 from hakimi.models.vertex_route import root_for
 
 
@@ -51,15 +52,12 @@ def config(root):
                     or not str(cfg.get('model') or '').strip()
                     or not aux_config.resolve_api_key(cfg)):
                 return None
-            return {'mode': 'custom_api', 'model': str(cfg['model']).strip(), 'config': cfg, 'budget': {}}
+            return {'mode': 'custom_api', 'model': native_model(str(cfg['model']).strip()), 'config': cfg, 'budget': {}}
         config_path = cfg.get('config_path') or None
     else:
         config_path = None
     try:
         client, budget = review_backend(root, config_path=config_path)
-        if budget.get('qq_flash_low_profile'):
-            from bili_companion.cognition.flash_duty import active_text_models
-            return {'model': active_text_models(budget)['qq'], 'budget': budget, '_config_path': config_path}
         result = client.text_settings(budget, 'reasoning')
         if config_path and isinstance(result, dict):
             result['_config_path'] = config_path
@@ -73,12 +71,12 @@ def duty_identity(settings):
     if settings.get('mode') == 'custom_api':
         return CUSTOM_BACKUP_PROVIDER, settings['model']
     config = settings['budget']
-    if config.get('qq_flash_low_profile') or config.get('flash_duty_profile') or config.get('qq_hydrogen_profile'):
+    if config.get('qq_hydrogen_profile'):
         from bili_companion.cognition.flash_duty import HYDROGEN_MODELS, active_text_models
 
         try:
             active = active_text_models(config).get('qq')
-            if active:
+            if active and not retired_flash(active):
                 return (HYDROGEN_PROVIDER if active in HYDROGEN_MODELS else FLASH_PROVIDER), active
         except (OSError, sqlite3.Error, KeyError):
             pass
@@ -217,7 +215,7 @@ def _custom_api_request(session, payload, timeout, cfg, root):
     api_key = aux_config.resolve_api_key(cfg)
     if not api_key:
         raise OSError('qq_backup_auth_missing')
-    model = str(cfg.get('model') or '').strip()
+    model = native_model(str(cfg.get('model') or '').strip())
     protocol = str(cfg.get('protocol') or 'openai_compatible')
     session.last_error = {'provider': CUSTOM_BACKUP_PROVIDER, 'model': model, 'message': 'qq_backup_failed'}
     started = time.monotonic()
@@ -226,7 +224,7 @@ def _custom_api_request(session, payload, timeout, cfg, root):
             try:
                 res = _gemini_custom_stream(session, payload, timeout, cfg, api_key, model)
             except (HTTPError, URLError, RuntimeError):
-                fb = str(cfg.get('fallback_model') or '').strip()
+                fb = native_model(str(cfg.get('fallback_model') or '').strip())
                 rem = timeout - (time.monotonic() - started)
                 if not fb or rem <= 1:
                     raise
@@ -244,7 +242,7 @@ def _custom_api_request(session, payload, timeout, cfg, root):
             try:
                 res = chat_request(session, payload, timeout, inline_cfg, root, model)
             except NoAvailableAccounts:
-                fb = str(cfg.get('fallback_model') or '').strip()
+                fb = native_model(str(cfg.get('fallback_model') or '').strip())
                 rem = timeout - (time.monotonic() - started)
                 if not fb or rem <= 1:
                     raise
@@ -274,8 +272,7 @@ def request(session, payload, timeout, settings, root):
         raise RuntimeError('vertex_turn_ownership_lost')
     model = settings['model']
     config = settings['budget']
-    flash_low_standby = bool(config.get('qq_flash_low_profile'))
-    duty_enabled = flash_low_standby or bool(config.get('flash_duty_profile') or config.get('qq_hydrogen_profile'))
+    duty_enabled = bool(config.get('qq_hydrogen_profile'))
     companion_text = None
     session.last_error = {'provider': PROVIDER, 'model': model, 'message': 'video_claude_failed'}
     try:
@@ -288,13 +285,14 @@ def request(session, payload, timeout, settings, root):
         prior_ids = {call['id'] for row in rows for call in row.get('tool_calls', [])}
 
         def original(primary_model, recover):
+            if retired_flash(primary_model):
+                raise companion_text.CognitionUnavailable('qq_duty_model_retired')
             provider = HYDROGEN_PROVIDER if primary_model in HYDROGEN_MODELS else FLASH_PROVIDER
             remaining = turn_timeout if recover else deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError('model_response_timeout')
             if not recover:
-                if provider == HYDROGEN_PROVIDER or not flash_low_standby:
-                    remaining -= min(45 if provider == HYDROGEN_PROVIDER else 30, remaining / 2)
+                remaining -= min(45, remaining / 2)
                 session.last_error = {'provider': provider, 'model': primary_model,
                                       'message': provider + '_failed'}
             limits = dict(options, max_tokens=2048) if recover else options
@@ -321,15 +319,12 @@ def request(session, payload, timeout, settings, root):
         if duty_enabled:
             from bili_companion.cognition.flash_duty import HYDROGEN_MODELS, run_text_duty
 
-            if not flash_low_standby and getattr(session, '_video_hybrid_owner', None) is owner:
+            if getattr(session, '_video_hybrid_owner', None) is owner:
                 result = hybrid(None)
             else:
-                result = run_text_duty(config, 'qq', original, hybrid,
-                    allow_hydrogen=getattr(session, '_video_flash_owner', None) is not owner)
+                result = run_text_duty(config, 'qq', original, hybrid)
                 if result['_provider'] == PROVIDER:
                     session._video_hybrid_owner = owner
-                elif result['_provider'] == FLASH_PROVIDER:
-                    session._video_flash_owner = owner
         else:
             result = hybrid(None)
         if not progress():

@@ -3,7 +3,7 @@ import json
 import unittest
 from unittest.mock import Mock, patch
 
-from bili_companion.cognition.gateway import GatewayClient
+from bili_companion.cognition.gateway import GatewayClient, HYDROGEN, NATIVE_VIDEO_MODEL
 from bili_companion.cognition.live import LIVE_FEEDBACK_INSTRUCTION
 import test_single_pass as sp
 
@@ -92,7 +92,7 @@ class CountTokensTests(unittest.TestCase):
 
     def test_video_bytes_are_not_uploaded_and_bound_is_conservative(self):
         client = self.client()
-        total = client.count_tokens('gemini-3.8-flash', self.payload())
+        total = client.count_tokens(NATIVE_VIDEO_MODEL, self.payload())
         sent = client._request.call_args.args[2]
         self.assertNotIn('inlineData', json.dumps(sent))
         self.assertEqual(sent['contents'][0]['parts'], [{'text': json.dumps({'duration': 10.})}])
@@ -102,15 +102,74 @@ class CountTokensTests(unittest.TestCase):
     def test_high_fps_and_missing_duration_never_underestimate(self):
         client = self.client()
         payload = self.payload(fps=4., duration=60.)
-        self.assertEqual(client.count_tokens('gemini-3.8-flash', payload), 500 + 240*258 + 60*32)
+        self.assertEqual(client.count_tokens(NATIVE_VIDEO_MODEL, payload), 500 + 240*258 + 60*32)
         payload['contents'][0]['parts'][1]['text'] = 'not json'
         payload['contents'][0]['parts'][0]['videoMetadata']['fps'] = .2
-        self.assertEqual(client.count_tokens('gemini-3.8-flash', payload), 500 + 12*258 + 60*32)
+        self.assertEqual(client.count_tokens(NATIVE_VIDEO_MODEL, payload), 500 + 12*258 + 60*32)
+
+    def test_hydrogen_count_and_generation_share_prepared_timeline(self):
+        client = self.client()
+        client._request.return_value = {}
+        timeline = [
+            {'type': 'text', 'text': '[0, 2)'},
+            {'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,YQ=='}},
+            {'type': 'input_audio', 'input_audio': {'format': 'wav', 'data': 'Yg=='}},
+            {'type': 'text', 'text': 'timed speech'},
+        ]
+        with patch('bili_companion.cognition.frame_speech_interleaved.inline_media_parts',
+                   return_value=(timeline, 5000, True)) as convert:
+            prepared = client.prepare_payload(HYDROGEN, self.payload())
+            self.assertGreater(client.count_tokens(HYDROGEN, prepared), 5000)
+            client._request.assert_not_called()
+            result = client.generate(HYDROGEN, prepared)
+            convert.assert_called_once()
+            payload = self.payload()
+            payload['generationConfig']['thinkingConfig'] = {'thinkingBudget': 512}
+            override = client.prepare_payload(HYDROGEN, payload)
+            self.assertEqual(override['generationConfig']['thinkingConfig'], {'thinkingBudget': 512})
+        client._request.assert_called_once()
+        generated = client._request.call_args.args[2]
+        self.assertEqual(generated['generationConfig']['thinkingConfig'], {'thinkingLevel': 'LOW'})
+        self.assertNotIn('_prepared_hydrogen_media', generated)
+        parts = generated['contents'][0]['parts']
+        self.assertEqual(parts[1:3], [
+            {'inlineData': {'mimeType': 'image/jpeg', 'data': 'YQ=='}},
+            {'inlineData': {'mimeType': 'audio/wav', 'data': 'Yg=='}},
+        ])
+        self.assertEqual(parts[3], {'text': 'timed speech'})
+        self.assertEqual(result['_media_sources']['audio'], 'local-wenet-interval-transcript')
+
+    def test_hydrogen_media_limit_reserves_bound_without_relaxing_text_limit(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from bili_companion.cognition.live import CognitionEngine, BudgetPaused, prices
+        from bili_companion.policy.budget import BudgetLedger
+        from bili_companion.runtime.storage import Database
+
+        client = self.client()
+        client._request.return_value = {'usageMetadata': {'promptTokenCount': 6140, 'candidatesTokenCount': 100}}
+        with TemporaryDirectory() as root:
+            ledger = BudgetLedger(Database(Path(root) / 'budget.sqlite3'))
+            options = dict(observer_model=HYDROGEN, decider_model=HYDROGEN, price_resolver=prices,
+                           request_usd_limit='.04', max_output_tokens=1536)
+            with patch('bili_companion.cognition.frame_speech_interleaved.inline_media_parts',
+                       return_value=([{'type': 'text', 'text': 'timed'}], 24804, True)):
+                payload = self.payload()
+                with self.assertRaisesRegex(BudgetPaused, 'request_cost_cap'):
+                    CognitionEngine(client, ledger, None, **options)._call(HYDROGEN, payload, purpose='live-observe')
+                client._request.assert_not_called()
+                engine = CognitionEngine(client, ledger, None, **options, media_request_usd_limit='.20')
+                self.assertEqual(str(engine.request_limit), '0.04')
+                engine._call(HYDROGEN, payload, purpose='live-observe')
+            self.assertGreater(ledger.entries()[0]['reserved'], 40000)
+            self.assertEqual(ledger.entries()[0]['actual'], 10956)
+            self.assertEqual(client._request.call_args.args[1], 'generateContent')
+            client._request.assert_called_once()
 
     def test_text_only_payload_is_unchanged(self):
         client = self.client(321)
         payload = {'contents': [{'role': 'user', 'parts': [{'text': 'hi'}]}]}
-        self.assertEqual(client.count_tokens('gemini-3.8-flash', payload), 321)
+        self.assertEqual(client.count_tokens(NATIVE_VIDEO_MODEL, payload), 321)
         self.assertEqual(client._request.call_args.args[2]['contents'], payload['contents'])
 
 

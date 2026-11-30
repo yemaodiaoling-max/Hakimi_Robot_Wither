@@ -630,15 +630,23 @@ def render_prompt(data,base=BASE_DIR,claim=None,*,cli_label=None,wait_after_turn
     context = dict(context)
     admin_note = context.pop('admin_guidance_text', '') or ''  # sent once, as raw text below
     names = None
+    from hakimi.tools.daily_report_intent import MARKER as DR_MARKER, evaluate_injection
+    dr_decision = evaluate_injection(data, base, claim=claim)
     try:
         from hakimi.prompt.tool_catalog import BY_NAME
-        from hakimi.prompt.tool_selection import context_tool_hints, select_names
-        names = select_names(data, set(BY_NAME), base, hints=context_tool_hints(context))
+        from hakimi.prompt.tool_selection import DAILY_REPORT, context_tool_hints, select_names
+        hints = set(context_tool_hints(context))
+        if dr_decision.get('inject'):
+            hints.update(DAILY_REPORT)
+        names = select_names(data, set(BY_NAME), base, hints=hints)
         names.add('tools.list')
     except Exception:
         names = None  # fall back to the full catalog rather than hide tools
     tools = brief(cli_label or 'python qq_cli.py', include_drawing=bool(claim and offer_drawing(data, base)), names=names)
-    return style+'\n按任务选用函数对应的call工具，reply.send发送回复，reply.skip结束静默轮次。\n'+tools+footer+instructions(lore_guidance(context))+instructions(admin_note)+_sticker_section(context,base)+'\n本轮聊天与记忆资料：\n'+json.dumps(lossless_context(context),ensure_ascii=False,separators=(',',':'))
+    rendered = style+'\n按任务选用函数对应的call工具，reply.send发送回复，reply.skip结束静默轮次。\n'+tools+footer+instructions(lore_guidance(context))+instructions(admin_note)+_sticker_section(context,base)+'\n本轮聊天与记忆资料：\n'+json.dumps(lossless_context(context),ensure_ascii=False,separators=(',',':'))
+    if dr_decision.get('inject') and dr_decision.get('note') and DR_MARKER not in rendered:
+        rendered += '\n' + dr_decision['note']
+    return rendered
 
 
 def gemini_style_feedback(base):
@@ -705,9 +713,14 @@ def render_vertex_prompt(data, base=BASE_DIR, claim=None, *, selected_model=None
             except (OSError,ValueError,ImportError):pass
         return PERSONA+'\n本轮是人物与记忆回看。阅读候选资料，按自己的感受选择记忆或人物小本子工具，按字段保留原文与来源。整理完成调用reply.skip。\n'+json.dumps(data['internal_review'],ensure_ascii=False)
     context=positive_context(build_context(data,base))
+    from hakimi.tools.daily_report_intent import append_tail_note_once, evaluate_injection
+    dr_decision = evaluate_injection(data, base, claim=claim)
     if claim is not None:
-        from hakimi.prompt.tool_selection import context_tool_hints
-        claim['_prompt_tool_hints'] = sorted(context_tool_hints(context))
+        from hakimi.prompt.tool_selection import DAILY_REPORT, context_tool_hints
+        hints = set(context_tool_hints(context))
+        if dr_decision.get('inject'):
+            hints.update(DAILY_REPORT)
+        claim['_prompt_tool_hints'] = sorted(hints)
     style=instructions(paths.persona('style_guide.md',base).read_text(encoding='utf-8'))
     if selected_model is None and claim and isinstance(claim.get('task_model_routing'), dict):
         selected_model = claim['task_model_routing'].get('model')
@@ -733,6 +746,8 @@ def render_vertex_prompt(data, base=BASE_DIR, claim=None, *, selected_model=None
         notes.append(carbon_note)
     if context.get('trusted_image_paths'):
         late_notes.append('\n可按语境调用stickers.collect收藏群友本轮发送的图片，用image填群友发图#后的图片代号，filename填简短英文文件名。\n')
+    if dr_decision.get('inject') and dr_decision.get('note'):
+        append_tail_note_once(late_notes, dr_decision['note'])
     shared_fields = ('chat_order', 'group_style', 'genshin_current_version')
     ordered = {key: context[key] for key in shared_fields if key in context}
     # Groups with the same profile and lore can share this prefix before the

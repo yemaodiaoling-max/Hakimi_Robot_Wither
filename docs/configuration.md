@@ -51,6 +51,6 @@ hakimi config show config.json --where runtime
 
 ## 可选的 Antigravity 任务路由
 
-Linux 实例可在 `HAKIMI_ROOT/antigravity_tasks.json` 分别设置 `complex`（双模型路由判定的复杂 QQ 问题）、`reflection`（定期人物记忆反思）和 `diary`（日记正文）。值取运行服务账号执行 `agy models` 时列出的完整模型 ID，包含推理档位。省略的任务沿用原有配置。使用此功能需要同一 Linux 用户已登录的 Antigravity CLI，且其 ACP 接口支持模型和思考档位选择。
+Linux 实例可在 `HAKIMI_ROOT/antigravity_tasks.json` 分别设置 `complex`（双模型路由判定的复杂 QQ 问题）、`reflection`（定期人物记忆反思）、`diary`（日记正文）和 `daily_report`（美东早 8 点科技 AI 日报），以及可选的 `complex_daily_limit`（按 `America/New_York` 自然日限制复杂问题每日最多走 Antigravity 的次数，达到上限后自动回退原双模型路由）。模型值取运行服务账号执行 `agy models` 时列出的完整模型 ID，包含推理档位。省略的任务沿用原有配置。使用此功能需要同一 Linux 用户已登录的 Antigravity CLI，且其 ACP 接口支持模型和思考档位选择。
 
 聊天和反思沿用 QQ 工具及消息所有权检查。可在 `state/task_model_routing.jsonl` 核对实际服务和模型。日记归档在 `provider` 中记录写作来源。删除实例配置即可恢复原路由。

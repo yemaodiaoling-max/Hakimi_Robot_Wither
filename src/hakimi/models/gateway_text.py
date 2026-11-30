@@ -9,6 +9,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
 
+from hakimi.models.vertex_model import HYDROGEN, native_model, retired_flash
 from hakimi.gateway import openai_compat
 from hakimi.models import aux_config
 
@@ -106,6 +107,7 @@ def complete_via_gateway(
     if json_mode:
         body["generationConfig"]["responseMimeType"] = "application/json"
 
+    tier = HYDROGEN if retired_flash(tier) else tier
     url = f"{vertex_route.GATEWAY_URL}/v1beta/models/{tier}:generateContent"
     req = Request(
         url,
@@ -143,7 +145,7 @@ def complete_via_gateway(
 
 
 def _openai_messages_payload(messages: list[dict], cfg: dict, *, json_mode: bool, max_tokens: int) -> dict:
-    model = str(cfg.get("model") or "").strip()
+    model = native_model(str(cfg.get("model") or "").strip())
     if not model:
         raise GatewayTextError("TEXT_API_CONFIG")
     limit_param = cfg.get("output_limit_parameter", "max_tokens")
@@ -173,7 +175,7 @@ def complete_via_http_api(
     opener_factory=None,
 ) -> dict:
     base_url = _validate_url(cfg.get("base_url", ""))
-    model = str(cfg.get("model") or "").strip()
+    model = native_model(str(cfg.get("model") or "").strip())
     if not model:
         raise GatewayTextError("TEXT_API_CONFIG")
     api_key = aux_config.resolve_api_key(cfg, credentials_file=credentials_file)

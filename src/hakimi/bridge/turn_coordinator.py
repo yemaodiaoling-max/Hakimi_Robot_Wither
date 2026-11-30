@@ -1346,7 +1346,7 @@ class TurnCoordinator:
             trial=trial_state(self.base_dir)
             if trial.get('phase') in {'active','completed'}:
                 route=trial_read(trial_root(self.base_dir)/'state/vertex_route.json')
-                record['model']=route.get('model','gemini-3.8-flash') if provider=='gemini' else 'dsh'
+                record['model']=route.get('model','gemini-4-hydrogen') if provider=='gemini' else 'dsh'
                 record['model_trial_id']=trial.get('id')
             if rendered_math:record['rendered_math']=True
             target = str(payload.get('reply_target_message_id', ''))

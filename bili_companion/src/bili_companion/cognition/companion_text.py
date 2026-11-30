@@ -115,23 +115,16 @@ def _complete_original(config, profile, messages, **kwargs):
 
 
 def complete_primary(config, model, messages, **kwargs):
-    from .flash_duty import FLASH_LOW_MODEL, FLASH_MODEL, HAIKU_MODELS, HYDROGEN_MODELS, SONNET_MODELS
-    from .profile import load_duty_profile, load_qq_flash_low_profile
+    from .flash_duty import HAIKU_MODELS, HYDROGEN_MODELS, SONNET_MODELS
+    from .profile import load_duty_profile
 
-    if model == FLASH_LOW_MODEL:
-        return _complete_original(config, load_qq_flash_low_profile(config), messages, **kwargs)
-    if model != FLASH_MODEL and model not in (SONNET_MODELS | HAIKU_MODELS | HYDROGEN_MODELS):
+    if model not in (SONNET_MODELS | HAIKU_MODELS | HYDROGEN_MODELS):
         raise CognitionUnavailable('companion_text_model_invalid')
     profile = load_duty_profile(config, qq_text=model in HYDROGEN_MODELS,
                                 review=model in SONNET_MODELS, review_haiku=model in HAIKU_MODELS)
     if profile.observer_model != model:
         raise CognitionUnavailable('companion_text_model_mismatch')
     return _complete_original(config, profile, messages, **kwargs)
-
-
-def complete_flash(config, messages, **kwargs):
-    from .profile import load_flash_profile
-    return _complete_original(config, load_flash_profile(config), messages, **kwargs)
 
 
 def _wire_tokens(body):
@@ -352,7 +345,10 @@ def complete(settings, messages, *, max_tokens, tools=None, json_mode=False, tim
     from .flash_duty import HAIKU_MODELS
     from .routing import reported_model_matches
 
+    from .gateway import reject_retired_model
+
     model = settings['model']
+    reject_retired_model(model)
     original = settings.get('original_relay') is True or settings.get('flash') is True
     native = settings.get('wire_protocol') == 'anthropic'
     input_rate, output_rate = settings['rates'] if original else rates_for(model)

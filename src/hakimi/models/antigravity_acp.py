@@ -111,6 +111,8 @@ async def _run(model, blocks, timeout, progress):
 
 
 def complete(model, blocks, timeout, progress=None):
+    from hakimi.models.vertex_model import native_model
+    model = native_model(model)
     return asyncio.run(_run(model, blocks, timeout, progress))
 
 

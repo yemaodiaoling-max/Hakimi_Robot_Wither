@@ -11,7 +11,8 @@ import time
 from urllib.request import ProxyHandler, Request, build_opener
 from urllib.parse import urlsplit
 
-from .gateway import CognitionUnavailable, _NoRedirect, hydrogen_mp4
+from .gateway import (CognitionUnavailable, INTERLEAVED_SPEECH, _NoRedirect,
+                      hydrogen_relay_video, reject_retired_model)
 
 
 ORIGINAL_RELAY_URL = 'https://blameupstream.com/v1'
@@ -74,6 +75,8 @@ class ActivatedProfile:
             expected = {'text'}
         elif self.raw.get('media_mode') == 'frames_transcript':
             expected = {'text', 'image'}
+        elif self.raw.get('media_mode') == INTERLEAVED_SPEECH:
+            expected = {'text', 'image', 'audio'}
         if type(modalities) is not list or any(type(x) is not str for x in modalities) or set(modalities)!=expected:
             raise CognitionUnavailable('provider_multimodal_price_missing')
         return incoming,outgoing
@@ -104,11 +107,13 @@ def load_profile(path,*,clock=time.time,audit_costs=True,_market_rates=None,text
     if type(bound) is not int or not 1<=bound<=200_000:
         raise CognitionUnavailable('provider_input_bound_unverified')
     media_mode = raw.get('media_mode')
-    media_modes = {'text_only'} if text_only else {'frames_audio','frames_transcript','native_video','mp4_image_url'}
+    media_modes = {'text_only'} if text_only else {'frames_audio','frames_transcript','native_video','mp4_image_url',INTERLEAVED_SPEECH}
     if _allow_text_only:
         media_modes.add('text_only')
     if media_mode not in media_modes:
         raise CognitionUnavailable('provider_media_mode_unverified')
+    if media_mode == INTERLEAVED_SPEECH and raw.get('wire_protocol', 'openai') != 'openai':
+        raise CognitionUnavailable('provider_media_protocol_invalid')
     if audit_costs:
         request_limit=amount(raw.get('per_request_usd_limit','.02'))
         cap=Decimal('.20') if raw.get('usage_panel_actual_cost') is True else Decimal('.10')
@@ -119,7 +124,7 @@ def load_profile(path,*,clock=time.time,audit_costs=True,_market_rates=None,text
         raise CognitionUnavailable('provider_output_cap_unverified')
     maximum=raw.get('max_output_tokens')
     ceiling = 8192 if media_mode == 'text_only' else 2048
-    if hydrogen_mp4(raw.get('observer_model'), media_mode):
+    if hydrogen_relay_video(raw.get('observer_model'), media_mode):
         ceiling = 4096
     if type(maximum) is not int or not 128<=maximum<=ceiling:
         raise CognitionUnavailable('provider_output_cap_unverified')
@@ -143,6 +148,7 @@ def load_profile(path,*,clock=time.time,audit_costs=True,_market_rates=None,text
     for field in ('observer_model','decider_model'):
         if not isinstance(raw.get(field),str) or not re.fullmatch('[A-Za-z0-9_.:/-]{1,160}',raw[field]):
             raise CognitionUnavailable('provider_model_invalid')
+        reject_retired_model(raw[field])
     key_file=raw.get('api_key_file')
     if not isinstance(key_file,str) or not key_file or not Path(key_file).is_absolute():
         raise CognitionUnavailable('provider_key_path_invalid')
@@ -158,6 +164,8 @@ def load_profile(path,*,clock=time.time,audit_costs=True,_market_rates=None,text
         required = ('structured_output', 'input_bound', 'output_token_cap')
         if media_mode != 'text_only':
             required += (audio_proof, 'video')
+            if media_mode == INTERLEAVED_SPEECH:
+                required += ('speech_transcript',)
         if audit_costs:
             required += ('usage',)
         pending = _allow_pending_review and proof.get('status') == 'awaiting_first_success'
@@ -193,23 +201,9 @@ def load_video_selection_profile(config, *, clock=time.time):
     return load_profile(config['video_selection_profile'], clock=clock, text_only=True)
 
 
-def load_qq_flash_low_profile(config, *, clock=time.time):
-    from .flash_duty import FLASH_LOW_MODEL
-
-    selected = config.get('qq_flash_low_profile')
-    if not isinstance(selected, str) or not Path(selected).is_absolute():
-        raise CognitionUnavailable('companion_duty_profile_invalid')
-    profile = load_profile(selected, clock=clock, text_only=True)
-    if (profile.observer_model != FLASH_LOW_MODEL or profile.base_url != ORIGINAL_RELAY_URL
-            or profile.raw.get('reasoning_effort') != 'low' or not profile.raw['single_pass']
-            or profile.raw.get('wire_protocol', 'openai') != 'openai'):
-        raise CognitionUnavailable('companion_duty_profile_invalid')
-    return profile
-
-
 def load_duty_profile(config, *, qq_text=False, review=False, review_haiku=False,
                       clock=time.time, audit_costs=True):
-    from .flash_duty import FLASH_MODEL, HAIKU_MODELS, HYDROGEN_MODELS, SONNET_MODELS
+    from .flash_duty import HAIKU_MODELS, HYDROGEN_MODELS, SONNET_MODELS
 
     review = review or review_haiku
     if review_haiku:
@@ -219,7 +213,7 @@ def load_duty_profile(config, *, qq_text=False, review=False, review_haiku=False
     elif qq_text:
         selected, models = config.get('qq_hydrogen_profile'), HYDROGEN_MODELS
     else:
-        selected, models = config.get('flash_duty_profile'), {FLASH_MODEL}
+        raise CognitionUnavailable('provider_model_retired')
     if not isinstance(selected, str):
         raise CognitionUnavailable('companion_duty_profile_invalid')
     path = Path(selected)
@@ -230,7 +224,6 @@ def load_duty_profile(config, *, qq_text=False, review=False, review_haiku=False
         model = raw['observer_model']
         protocol = raw.get('wire_protocol', 'openai')
         if (model not in models or raw['base_url'].rstrip('/') != ORIGINAL_RELAY_URL
-                or (not qq_text and not review and raw['media_mode'] != 'mp4_image_url')
                 or not raw.get('single_pass')
                 or protocol not in ({'openai', 'anthropic'} if review else {'openai'})
                 or (protocol == 'anthropic' and (raw['output_limit_parameter'] != 'max_tokens'
@@ -247,10 +240,6 @@ def load_duty_profile(config, *, qq_text=False, review=False, review_haiku=False
         if Path(profile.api_key_file) != Path(sonnet.api_key_file):
             raise CognitionUnavailable('companion_review_account_mismatch')
     return profile
-
-
-def load_flash_profile(config, *, clock=time.time):
-    return load_duty_profile(config, clock=clock)
 
 
 def _public_flash_tariff(model):

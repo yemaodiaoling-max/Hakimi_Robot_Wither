@@ -125,7 +125,7 @@ class CognitionTests(unittest.TestCase):
         self.assertEqual(self.memory.recall(self.scope,'钢琴'),[])  # Caller must epoch-fence before writing.
         rows = self.ledger.entries()
         self.assertEqual(rows[0]['actual'],600)  # .0003 input + .0003 output INCLUDING 20 thoughts.
-        self.assertEqual(rows[1]['actual'],1200)
+        self.assertEqual(rows[1]['actual'],600)
         self.assertTrue(all(row['state']=='settled' for row in rows))
 
     def test_budget_pause_before_generation_timeout_unknown_and_no_retry(self):

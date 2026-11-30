@@ -12,7 +12,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from bili_companion.cognition.gateway import CognitionUnavailable, hydrogen_mp4
+from bili_companion.cognition.gateway import CognitionUnavailable, HYDROGEN, INTERLEAVED_SPEECH, hydrogen_relay_video, reject_retired_model
 from bili_companion.cognition.live import BudgetPaused, CognitionEngine, _json_response
 from bili_companion.cognition.openai_provider import OpenAICompatibleClient
 from bili_companion.cognition.profile import amount, load_profile
@@ -85,7 +85,7 @@ def status():
         None if config.get('vertex_model') else config.get('provider_profile'))
     profile=read(Path(profile_path)) if profile_path else {}
     from bili_companion.cognition.companion_text import review_standby_settings, text_profile
-    from bili_companion.cognition.flash_duty import FLASH_MODEL, active_text_models, duty_modes, preferred_text_duty
+    from bili_companion.cognition.flash_duty import active_text_models, preferred_text_duty
     text_settings=text_profile(config)
     text_models=dict((text_settings or {}).get('text_models', {}))
     primary=profile.get('observer_model') or config.get('vertex_model') or '默认观察模型'
@@ -94,13 +94,11 @@ def status():
     selection_backup=(text_models.get('fast', primary), host)
     standby={}
     text_fallbacks={}
-    pinned=config.get('qq_flash_low_profile')
     preferred_qq=preferred_text_duty(config, 'qq')
-    preferred_review=None if pinned else preferred_text_duty(config, 'review')
-    preferred_review_haiku=preferred_text_duty(config, 'review_haiku') if not pinned and config.get(REVIEW_PROFILES['alternate']) else None
+    preferred_review=preferred_text_duty(config, 'review')
+    preferred_review_haiku=preferred_text_duty(config, 'review_haiku') if config.get(REVIEW_PROFILES['alternate']) else None
     configured_review=any(config.get(key) for key in REVIEW_PROFILES.values())
     review_route=None
-    modes=duty_modes(config)
     active=active_text_models(config)
     claude_video=None
     if config.get('claude_video_profile') and isinstance(route,dict) and profile_path:
@@ -114,41 +112,17 @@ def status():
     if claude_video is not None:
         primary,host=claude_video['model'],claude_video['provider']
         media_mode=claude_video['media_mode']
-    if config.get('flash_duty_profile'):
-        standby=dict(video=primary, **text_models)
-        flash_profile=read(Path(config['flash_duty_profile']))
-        flash_host=urlsplit(flash_profile['base_url']).hostname
-        if route is not None and modes['video']=='flash':
-            primary,host=FLASH_MODEL,flash_host
-            media_mode=flash_profile['media_mode']
-        if route is not None and modes['review']=='flash':
-            selection_backup=FLASH_MODEL,flash_host
     for role,lane in (('fast','review'),('reasoning','qq')):
         if lane=='review' and configured_review:
             continue
         if lane in active:
             backup=text_models.get(role)
             text_models[role]=active[lane]
-            backups=[FLASH_MODEL] if active[lane]!=FLASH_MODEL and modes.get(lane)=='flash' else []
+            backups=[]
             if backup and backup != active[lane]:
                 backups.append(backup)
             text_fallbacks[role]=backups
-    if pinned:
-        from bili_companion.cognition.flash_duty import FLASH_LOW_MODEL
-        preferred_review=(pinned, FLASH_LOW_MODEL)
-        preferred_qq=preferred_qq or preferred_review
-        pinned_profile=read(Path(pinned))
-        review_route=dict(primary=dict(model=FLASH_LOW_MODEL, provider=urlsplit(pinned_profile['base_url']).hostname,
-                                       verification='verified', reasoning_effort='low'),
-                          alternate=None, standby=None, active_slot='primary')
-        for role in ('fast', 'reasoning'):
-            text_models[role]=active['review' if role=='fast' else 'qq']
-            text_fallbacks[role]=[]
-            standby.pop(role,None)
-        if active['qq'] != FLASH_LOW_MODEL:
-            text_fallbacks['reasoning']=[FLASH_LOW_MODEL]
-            standby['reasoning']=FLASH_LOW_MODEL
-    elif configured_review:
+    if configured_review:
         review_route=dict(primary=None,alternate=None,standby=None,active_slot=None)
         for slot, preferred in (('primary',preferred_review),('alternate',preferred_review_haiku)):
             if not preferred:
@@ -206,7 +180,7 @@ def status():
             on_standby = VideoDuty.standby_for(database, NATIVE_VIDEO_ROUTE, native_model)
             route_status = video_models.setdefault('video-observe', {})
             relay_first = (config.get('video_hydrogen_profile') and
-                           hydrogen_mp4(route_status.get('preferred_model'),
+                           hydrogen_relay_video(route_status.get('preferred_model'),
                                         read(Path(config['video_hydrogen_profile']))['media_mode']))
             if relay_first:
                 if not on_standby:
@@ -253,10 +227,12 @@ def restart():
 def replace_route(expected, route, flash_profile=None, qq_hydrogen_profile=None):
     config=read(CONFIG)
     if revision(config)!=expected:raise CognitionUnavailable('route_changed')
+    if route is not None:
+        reject_retired_model(route.get('primary_model'))
     if route is None:config.pop('hydrogen_route',None)
     else:config['hydrogen_route']=route
-    if flash_profile is None:config.pop('flash_duty_profile',None)
-    else:config['flash_duty_profile']=flash_profile
+    config.pop('flash_duty_profile',None)
+    config.pop('qq_flash_low_profile',None)
     if not independent_duties(config):
         if qq_hydrogen_profile is None:config.pop('qq_hydrogen_profile',None)
         else:config['qq_hydrogen_profile']=qq_hydrogen_profile
@@ -286,6 +262,7 @@ def options(request):
     model=request['model']
     if not isinstance(model,str) or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9._/-]{0,158}',model):
         raise CognitionUnavailable('invalid_model')
+    reject_retired_model(model)
     key=request['api_key']
     if not isinstance(key,str) or not 1<=len(key)<=4096 or any(not 33<=ord(c)<=126 for c in key) or (len(key)>=8 and (key in url or key in model)):
         raise CognitionUnavailable('invalid_key')
@@ -299,14 +276,15 @@ def options(request):
 
 def prepare_profile(request, config):
     url,model,key,incoming,outgoing,cached=options(request)
-    mode=request.get('media_mode','frames_transcript')
-    if mode not in {'frames_transcript','native_video','mp4_image_url'}:raise CognitionUnavailable('invalid_media_mode')
+    hydrogen = model in {HYDROGEN, PRIMARY}
+    mode=request.get('media_mode', INTERLEAVED_SPEECH if hydrogen else 'frames_transcript')
+    if mode not in {'frames_transcript','native_video','mp4_image_url',INTERLEAVED_SPEECH}:raise CognitionUnavailable('invalid_media_mode')
     protocol=request.get('wire_protocol','openai')
     if protocol not in {'openai','anthropic','responses'} or (protocol in {'anthropic','responses'} and mode!='frames_transcript'):
         raise CognitionUnavailable('invalid_media_protocol')
     cap={'responses':'max_output_tokens','anthropic':'max_tokens'}.get(
         protocol,'max_completion_tokens' if mode=='frames_transcript' else 'max_tokens')
-    effort='low' if 'terra' in model.lower() else None
+    effort='low' if hydrogen or 'terra' in model.lower() else None
     json_mode=True
     by_receipt=request.get('billing')=='provider_usage'
     bound=50000 if mode=='frames_transcript' else 120000
@@ -346,11 +324,16 @@ def prepare_profile(request, config):
     except (ValueError,TypeError,AttributeError):
         raise CognitionUnavailable('invalid_sample_reply') from None
     if not check_answer(answer,expected):raise CognitionUnavailable('sample_content_mismatch')
+    if (mode == INTERLEAVED_SPEECH and
+            result.get('_media_sources', {}).get('audio') != 'local-wenet-interval-transcript'):
+        raise CognitionUnavailable('sample_transcript_unavailable')
     proof=dict(video=True,structured_output=True,input_bound=True,output_token_cap=True,usage=True,
                base_url=url,output_limit_parameter=cap,media_mode=mode,max_output_tokens=1536,
                verified_at=time.time(),request_id=identity,reported_model=reported,
                usage_counts=counts,sample={field:answer[field] for field in ('first','last','start_side','end_side','speech')})
     proof['speech_transcript' if mode=='frames_transcript' else 'audio']=True
+    if mode == INTERLEAVED_SPEECH:
+        proof['speech_transcript'] = True
     folder=PRIVATE/uuid.uuid4().hex
     folder.mkdir(mode=0o700)
     profile=dict(version=1,activated=True,provider='openai_compatible',api_key_file=str(folder/'api_key'),base_url=url,
@@ -361,7 +344,8 @@ def prepare_profile(request, config):
         send_json_mode=json_mode,price_source='operator_tariff',wire_protocol=protocol,usage_panel_actual_cost=by_receipt,
         prices={model:dict(input_usd_per_million=str(incoming),output_usd_per_million=str(outgoing),
             billing_currency='USD',source='reference rates for reservation; actual USD from provider usage' if by_receipt else 'operator-confirmed USD tariff',
-            input_modalities=['text','image'] if mode=='frames_transcript' else ['text','image','audio','video'],
+            input_modalities=['text','image'] + (['audio'] if mode != 'frames_transcript' else [])
+            + (['video'] if mode not in {'frames_transcript', INTERLEAVED_SPEECH} else []),
             source_price=dict(input_per_million=str(incoming),output_per_million=str(outgoing)))},verification={model:proof})
     path=folder/'profile.json'
     try:
@@ -380,8 +364,7 @@ def activate(request, config):
     path=prepare_profile(request,config)
     previous=config.get('hydrogen_route') or {}
     route=dict(primary_profile=str(path),primary_model=request['model'],fallback_enabled=previous.get('fallback_enabled',True))
-    flash_profile=config.get('flash_duty_profile') if independent_duties(config) else None
-    try:switch(config,route,remember=True,flash_profile=flash_profile)
+    try:switch(config,route,remember=True)
     except Exception:
         if (read(CONFIG).get('hydrogen_route') or {}).get('primary_profile')!=str(path):
             path.unlink()

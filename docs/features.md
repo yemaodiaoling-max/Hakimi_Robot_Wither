@@ -152,6 +152,14 @@ Markdown/TeX 公式本地排成图片发送。
 - 模型可调用的工具：`diary.read`、`diary.export`
 - 开关：timer `hakimi-diary.timer`
 
+## 哈基米日报（`daily_report`）
+
+每天美东时间 08:00 自动抓取公开科技与 AI 资讯（过滤政治内容），编撰并排版成 2–3 页 A4 PDF 日报归档；仅当 QQ 群友或私聊提及时才把查看/发送能力注入上下文末尾并防重复触发。
+
+- 模块：`hakimi.features.daily_report_job`、`hakimi.tools.daily_report_store`、`hakimi.tools.daily_report_latex`、`hakimi.tools.daily_report_intent`
+- 模型可调用的工具：`daily_report.read`、`daily_report.send`
+- 开关：timer `hakimi-daily-report.timer`
+
 ## QQ 空间说说（`qzone`）
 
 旧版每日说说（已由私有日记取代，云端未迁移）。

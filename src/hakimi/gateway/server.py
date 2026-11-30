@@ -34,6 +34,7 @@ from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import ProxyHandler, Request, build_opener
 
+from hakimi.models.vertex_model import retired_flash
 from hakimi.gateway.config import (
     CA_NAME,
     CONFIG_NAME,
@@ -187,6 +188,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
         config = load_config(self.server.base)
         models = config.get("models") or {}
         upstream_model = models.get(model) or (model if config.get("allow_any_model") else None)
+        if retired_flash(model) or retired_flash(upstream_model):
+            return self._error(400, "model_retired")
         if not upstream_model:
             return self._error(400, "model_not_configured")
         try:

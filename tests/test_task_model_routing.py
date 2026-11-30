@@ -74,3 +74,32 @@ class RoutingTests(unittest.TestCase):
                 cloud_service.generate('prompt',None,{'payload':payload})
                 self.assertEqual(calls[-1][0],ARGON)
                 self.assertEqual(len(instances),2)
+
+    def test_expanded_complex_triggers_and_casual_guard(self):
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, 'task_routing.json').write_text(json.dumps({'mode': 'dual', 'single_model': ARGON, 'dual_model': 'gemini-4-carbon'}))
+            def choose(text, reply_to='', **extra):
+                quoted = {'message_id': '1', 'user_id': '456', 'text': '今天在看线段树的懒标记更新'}
+                row = {'message_id': '2', 'user_id': '123', 'text': text, **extra}
+                if reply_to:
+                    row['reply_to'] = reply_to
+                payload = {'session_key': 'group:12345', 'reply_target_message_id': '2',
+                           'recent_context_messages': [quoted, row]}
+                return select(d, payload, ARGON)
+
+            for text in [
+                '请用Neon回答这个问题',
+                '这段代码报错死锁了怎么排查',
+                '为什么Transformer要用残差连接而不是直接堆叠',
+                '帮我算下这个矩阵的特征值和奇异值',
+                'GPU显存和HBM带宽有什么关系',
+            ]:
+                self.assertEqual(choose(text)[0], 'gemini-4-carbon', text)
+            self.assertEqual(choose('那为什么不会超时呢', reply_to='1')[0], 'gemini-4-carbon')
+            self.assertEqual(choose('帮我看看这道题哪里错了', image_paths=['x'])[0], 'gemini-4-carbon')
+            for casual in [
+                '不用Neon，帮我证明这条定理',
+                '今天吃什么好呢',
+                '这张图也太可爱了吧',
+            ]:
+                self.assertEqual(choose(casual, image_paths=['x'] if '图' in casual else [])[0], FLASH, casual)

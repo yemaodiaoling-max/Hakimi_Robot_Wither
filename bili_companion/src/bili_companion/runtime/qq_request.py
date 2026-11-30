@@ -536,6 +536,8 @@ class QQVideoRequests:
         limits = ('标记为本地转写的音频依据来自 WeNet 识别的台词，时间范围为整段。'
                   '这些片段使用实际采样帧和可用转写，无法据此判断音乐、音色或语气。' if has_transcript_input else
                   '画面按低清采样，音频证据仅限实际送入模型的音轨。')
+        if any(':local-wenet-interval-transcript:' in event.get('version', '') for event in result['evidence']):
+            limits += ('时间轴片段包含分段原声和 WeNet 台词转写，台词时间以对应区间为准。')
         result['limitations']=(limits+'coverage是有事实证据的事件时段。'
             'coverage_status为partial时，unobserved_intervals中的内容未看，不可冒称整片理解。')
         result['elapsed_seconds']=round(self.monotonic()-started,3)

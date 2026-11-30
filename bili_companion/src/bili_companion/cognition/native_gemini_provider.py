@@ -5,7 +5,7 @@ import re
 import ssl
 from urllib.error import HTTPError
 from urllib.request import Request,build_opener,ProxyHandler,HTTPSHandler
-from .gateway import CognitionUnavailable
+from .gateway import CognitionUnavailable, reject_retired_model
 from .provider_probe import _endpoint,_NoRedirect
 
 
@@ -26,6 +26,7 @@ class NativeGeminiProviderClient:
         return self.input_upper
 
     def _validate(self,model,payload):
+        reject_retired_model(model)
         if type(model) is not str or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,159}',model):
             raise ValueError('invalid model ID')
         if payload.get('tools'):raise ValueError('provider tools forbidden')

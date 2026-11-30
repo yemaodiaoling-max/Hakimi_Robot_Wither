@@ -32,9 +32,9 @@ from urllib.request import (
 )
 
 from hakimi.gateway.protocol import MONTHLY_EXHAUSTED, PROJECT, TIMEZONE
-from hakimi.models.vertex_model import HYDROGEN, vertex_model
+from hakimi.models.vertex_model import HYDROGEN, retired_flash, vertex_model
 
-MODEL = "gemini-3.8-flash"
+MODEL = HYDROGEN
 SUPPORTED_MODELS = frozenset({MODEL, HYDROGEN, "gemini-3.5-flash-lite", "gemini-4-argon", "gemini-4-carbon"})
 GATEWAY_HOST = "127.0.0.1"
 GATEWAY_PORT = 18765
@@ -162,7 +162,8 @@ def _validate_config(value, trusted_directories, directory_override=None):
         directory = directory_override
     elif directory not in trusted:
         raise RouteConfigError("gateway_directory_untrusted")
-    if value["model"] not in SUPPORTED_MODELS:
+    model = HYDROGEN if retired_flash(value["model"]) else value["model"]
+    if model not in SUPPORTED_MODELS:
         raise RouteConfigError("model_not_allowed")
     limit = _limit(value["month_limit_usd"])
     if value["fallback"] != "dsh":
@@ -170,7 +171,7 @@ def _validate_config(value, trusted_directories, directory_override=None):
     return {
         "enabled": value["enabled"],
         "gateway_directory": directory,
-        "model": value["model"],
+        "model": model,
         "month_limit_usd": limit,
         "fallback": "dsh",
     }
@@ -534,7 +535,7 @@ def validate_budget_payload(value, *, now=None):
         raise GatewayUnavailable("budget_schema_invalid")
     if value.get("project") != PROJECT:
         raise GatewayUnavailable("project_not_allowed")
-    if value.get("model") not in SUPPORTED_MODELS:
+    if value.get("model") not in SUPPORTED_MODELS and not retired_flash(value.get("model")):
         raise GatewayUnavailable("model_not_allowed")
     if value.get("currency") != "USD":
         raise GatewayUnavailable("currency_not_allowed")

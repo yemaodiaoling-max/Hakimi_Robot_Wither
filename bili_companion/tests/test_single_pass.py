@@ -15,7 +15,7 @@ class SinglePassTests(unittest.TestCase):
     engine = helpers.CognitionTests.engine
 
     def unified(self, replies, **kwargs):
-        model = 'gemini-3.8-flash-high'
+        model = 'sample-video-model'
         return self.engine(replies, single_pass=True, observer_model=model, decider_model=model,
                            price_resolver=lambda *args: (Decimal('.075'), Decimal('4')), **kwargs)
 
@@ -26,7 +26,7 @@ class SinglePassTests(unittest.TestCase):
         engine, client = self.unified([self.live_response()])
         result = engine.observe(self.chunk, self.scope, 3)
         self.assertEqual(len(client.requests), 1)
-        self.assertEqual(client.requests[0][0], 'gemini-3.8-flash-high')
+        self.assertEqual(client.requests[0][0], 'sample-video-model')
         payload = client.requests[0][1]
         self.assertIn('inlineData', payload['contents'][0]['parts'][0])
         self.assertEqual(payload['generationConfig']['thinkingConfig']['thinkingLevel'], 'LOW')

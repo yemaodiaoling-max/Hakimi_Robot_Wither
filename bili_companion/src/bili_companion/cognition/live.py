@@ -18,10 +18,11 @@ import uuid
 
 from bili_companion.domain import Observation, Evidence, Candidate
 from bili_companion.persona import PersonaLoader
-from .gateway import CognitionUnavailable
+from .gateway import (CognitionUnavailable, GatewayClient, INTERLEAVED_SPEECH,
+                      NATIVE_VIDEO_MODEL, reject_retired_model)
 
-OBSERVER = 'gemini-3.5-flash-lite'
-DECIDER = 'gemini-3.8-flash'
+OBSERVER = NATIVE_VIDEO_MODEL
+DECIDER = NATIVE_VIDEO_MODEL
 
 # The danmaku is a viewer talking to people, not a caption: everyone in the room
 # already sees the frame, so the reaction must carry something the frame does not.
@@ -150,8 +151,6 @@ def prices(model, now):
         if today > date(2026,12,31):
             raise CognitionUnavailable('observer_price_review_required')
         return Decimal('.30'), Decimal('2.50')
-    if model == DECIDER:
-        return (Decimal('.75'), Decimal('3.75')) if today < date(2027,1,1) else (Decimal('1.50'), Decimal('7.50'))
     raise ValueError('unsupported model')
 
 
@@ -160,7 +159,7 @@ class CognitionEngine:
                  clock=time.time, max_output_tokens=768, decision_interval=300,
                  request_usd_limit='.02',observer_model=OBSERVER,decider_model=DECIDER,price_resolver=None,
                  child_roles_enabled=False,epoch_is_current=None,single_pass=False,audit_costs=True,spend_ledger=None,
-                 call_provider=None,budget_lanes=None):
+                 call_provider=None,budget_lanes=None,media_request_usd_limit=None):
         if type(max_output_tokens) is not int or not 128 <= max_output_tokens <= 4096:
             raise ValueError('invalid output token limit')
         finite(decision_interval, 90)
@@ -184,6 +183,11 @@ class CognitionEngine:
         self.request_limit = Decimal(str(request_usd_limit)) if self.spend_ledger is not None else Decimal(0)
         if self.spend_ledger is not None and (not self.request_limit.is_finite() or not 0 < self.request_limit <= Decimal('.20')):
             raise ValueError('invalid per-request cap')
+        self.media_request_limit = self.request_limit
+        if self.spend_ledger is not None and media_request_usd_limit is not None:
+            self.media_request_limit = Decimal(str(media_request_usd_limit))
+            if not self.media_request_limit.is_finite() or not 0 < self.media_request_limit <= Decimal('.20'):
+                raise ValueError('invalid per-request media cap')
         with ledger.database.connect(write=True) as db:
             db.execute('''CREATE TABLE IF NOT EXISTS cognition_decisions (
                 scope TEXT PRIMARY KEY, attempted_at REAL NOT NULL)''')
@@ -197,11 +201,14 @@ class CognitionEngine:
             self.dispatcher=RoleDispatcher(self)
 
     def _call(self, model, payload, *, purpose='generic',role='supervisor',parent_id='',epoch_guard=None):
+        reject_retired_model(model)
         if purpose not in {'generic','video-selection','video-observe','live-observe','live-decision',
                 'video-child-expression','video-child-memory','live-child-expression','live-child-memory','comment-reply',
                 'video-qq-summary'}:
             raise ValueError('invalid cognition purpose')
         if role not in {'supervisor','expression','memory'}:raise ValueError('invalid cognition role')
+        if isinstance(self.client, GatewayClient):
+            payload = self.client.prepare_payload(model, payload)
         if self.spend_ledger is None:
             return self._call_without_cost_audit(model,payload,purpose=purpose,role=role,epoch_guard=epoch_guard)
         now = self.clock()
@@ -210,7 +217,7 @@ class CognitionEngine:
         long_summary=(model=='gemini-4-hydrogen-high' or getattr(self.client,'media_mode',None)=='frames_transcript'
                       or getattr(self.client,'allow_long_text_output',False) is True)
         maximum = 8192 if long_summary and purpose == 'video-qq-summary' else 2048
-        if purpose == 'video-observe':
+        if purpose in {'video-observe', 'live-observe'}:
             maximum = self.max_output
         if type(output_upper) is not int or not 1 <= output_upper <= maximum:
             raise CognitionUnavailable('model_output_bound_invalid')
@@ -220,10 +227,12 @@ class CognitionEngine:
         count = self.client.count_tokens(model, payload)
         if type(count) is not int or not 0 <= count <= 200_000:
             raise CognitionUnavailable('model_token_count_invalid')
-        input_upper = math.ceil(count*1.10)+64
-        upper = (Decimal(input_upper)*incoming+Decimal(output_upper)*outgoing)/1_000_000
+        input_upper = math.ceil(count * 1.10) + 64
+        upper = (Decimal(input_upper) * incoming + Decimal(output_upper) * outgoing) / 1_000_000
         lane = self.budget_lanes.get(purpose)
-        if self.spend_ledger.is_capped(lane=lane) and upper > self.request_limit:
+        media = isinstance(self.client, GatewayClient) and '_prepared_hydrogen_media' in payload
+        request_limit = self.media_request_limit if media else self.request_limit
+        if self.spend_ledger.is_capped(lane=lane) and upper > request_limit:
             raise BudgetPaused('request_cost_cap')
         request_id = 'bili-model-'+purpose+'-'+uuid.uuid4().hex
         if epoch_guard is not None and epoch_guard() is not True:raise CognitionUnavailable('stale_child_epoch')
@@ -365,7 +374,7 @@ class CognitionEngine:
         if media is not None:
             fps = .2
             duration = data.get('duration') if isinstance(data, dict) else None
-            if (getattr(self.client, 'media_mode', None) == 'frames_transcript'
+            if (getattr(self.client, 'media_mode', None) in {'frames_transcript', INTERLEAVED_SPEECH}
                     and type(duration) in (int, float) and duration > 0):
                 # Native Vertex uses this metadata on fallback. Keep both ends
                 # of short clips visible while retaining low-rate long segments.

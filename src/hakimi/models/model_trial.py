@@ -1,5 +1,6 @@
 """A bounded 24-hour model trial, reviewed by the existing Terra cycle."""
 import hashlib,json,statistics,time
+from hakimi.models.vertex_model import HYDROGEN, retired_flash
 from hakimi.models.model_trial_state import read, root, state, write  # noqa: F401 (re-export)
 
 LITE='gemini-3.5-flash-lite';BASELINE='gemini-3.8-flash'
@@ -16,9 +17,9 @@ def start(base,now=None,hours=24):
     current=state(base)
     if current.get('phase')=='active':return current
     route=read(r/'state/vertex_route.json')
-    if not route.get('enabled') or route.get('model')!=BASELINE:raise ValueError('trial_start_route_mismatch')
+    if not route.get('enabled') or not (route.get('model') == HYDROGEN or retired_flash(route.get('model'))):raise ValueError('trial_start_route_mismatch')
     identifier='flash-lite-'+str(int(now))
-    trial={'id':identifier,'phase':'active','baseline_model':BASELINE,'model':LITE,'started_at':now,'ends_at':now+hours*3600,
+    trial={'id':identifier,'phase':'active','baseline_model':BASELINE,'model':LITE,'restore_model':HYDROGEN,'started_at':now,'ends_at':now+hours*3600,
            'prompt_revision':'positive-v1','baseline_file':'state/flash_lite_trial/baseline_3_8.jsonl','hours':hours}
     write(r/'state/model_trial.json',trial)
     route['model']=LITE;write(r/'state/vertex_route.json',route)
@@ -78,15 +79,17 @@ def tick(base,now=None):
     runtime=root(base)/'official_test_runtime'
     if TurnCoordinator(runtime).snapshot().get('status') in {'primary_active','fallback_active'}:return {'status':'finishing_active_turn'}
     path=root(base)/'state/vertex_route.json';route=read(path)
-    if route.get('model')==LITE:route['model']=BASELINE;write(path,route)
-    t.update(phase='completed',restored_at=now,final_pending=True);write(root(base)/'state/model_trial.json',t)
+    if route.get('model')==LITE:route['model']=HYDROGEN;write(path,route)
+    t.update(phase='completed',restored_at=now,final_pending=True,restore_model=HYDROGEN);write(root(base)/'state/model_trial.json',t)
     (root(base)/'state/gemini_style_feedback.md').write_text('',encoding='utf-8')
-    return {'status':'completed','model':BASELINE}
+    return {'status':'completed','model':HYDROGEN}
 
 def notice(base):
     t=state(base);review=t.get('last_review') or {}
     if t.get('phase')=='completed':
-        summary='3.5 Flash-Lite 的24小时试运行已结束，现已恢复3.8 Flash。'
+        model = t.get('restore_model') or t.get('baseline_model')
+        label = '3.8 Flash' if retired_flash(model) else model or HYDROGEN
+        summary = f'3.5 Flash-Lite 的24小时试运行已结束，恢复模型为 {label}。'
         if review:summary+='Terra评价：'+str(review.get('summary',''))[:280]
         return {'notice_id':'trial-completed-'+t['id']+str(bool(t.get('final_review_at'))),'summary':summary,'phase':'completed'}
     if review:return {'notice_id':'trial-review-'+t['id']+'-'+str(int(review['at'])),'summary':'3.5 Flash-Lite试运行：'+review['summary'][:400],'phase':'reviewed'}

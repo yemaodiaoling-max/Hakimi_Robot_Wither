@@ -519,7 +519,6 @@ def _apply_gateway(s, new_secrets):
         "gemini-4-argon": m["main_model"],
         "gemini-4-carbon": m["strong_model"] or m["main_model"],
         "gemini-4-hydrogen": light,
-        "gemini-3.8-flash": light,
         "gemini-3.5-flash-lite": m["video_model"] or light,
     }
     config["prices"] = m["prices"]

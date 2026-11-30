@@ -60,6 +60,41 @@ class RoutingTests(unittest.TestCase):
                          {'type':'image','data':'YQ==','mimeType':'image/png'})
 
 
+
+    def test_complex_daily_limit_and_fallback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root/'task_routing.json').write_text(json.dumps(
+                {'mode': 'dual', 'single_model': FLASH, 'dual_model': CARBON}))
+            (root/'antigravity_tasks.json').write_text(json.dumps(
+                {'complex': 'test-high', 'complex_daily_limit': 2, 'reflection': 'test-medium'}))
+            route = SimpleNamespace(enabled=True, model=FLASH)
+            day1 = 1795579200.0
+            day2 = day1 + 86400.0
+            def choose(tid, **extra):
+                row = {'message_id': '1', 'text': '请帮我详细推导波动方程', 'user_id': '123'}
+                return tasks.routing(root, dict(trigger_id=tid, recent_context_messages=[row],
+                    reply_target_message_id='1', session_key='group:123', **extra), route)
+            with patch.object(tasks, '_quota_day', side_effect=lambda now=None: '2026-11-25'):
+                self.assertEqual(choose('t1')['provider'], 'antigravity')
+                self.assertTrue(tasks.reserve_complex_quota(root, 't1'))
+                # Same trigger_id is idempotent and does not consume a second slot.
+                self.assertTrue(tasks.reserve_complex_quota(root, 't1'))
+                self.assertEqual(choose('t2')['provider'], 'antigravity')
+                self.assertTrue(tasks.reserve_complex_quota(root, 't2'))
+                # 3rd complex question falls back to Carbon, while reflection still uses Antigravity.
+                fallback = choose('t3')
+                self.assertEqual(fallback['model'], CARBON)
+                self.assertNotIn('provider', fallback)
+                self.assertFalse(tasks.reserve_complex_quota(root, 't3'))
+                ref = choose('r1', internal_review={})
+                self.assertEqual(ref['provider'], 'antigravity')
+                self.assertEqual(ref['model'], 'test-medium')
+            with patch.object(tasks, '_quota_day', side_effect=lambda now=None: '2026-11-26'):
+                self.assertEqual(choose('t4')['provider'], 'antigravity')
+                self.assertTrue(tasks.reserve_complex_quota(root, 't4'))
+
+
 class WireTests(unittest.TestCase):
     def test_model_receipt_required_before_prompt_and_permissions_cancelled(self):
         class Pipe:

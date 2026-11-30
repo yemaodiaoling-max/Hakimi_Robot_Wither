@@ -6,9 +6,9 @@ from hakimi.models.fallback_memory import save_proposal  # noqa: F401 (re-export
 from hakimi.tools.drawing_intent import TOOL as DRAW_TOOL, offered as offer_drawing
 
 READ={'voice.read','bots.propose','members.mention','web.search','web.read','web.sources','tools.list','time.now','runtime.status','calculator.evaluate','context.read','memory.search',
-      'memory.read','memory.remember','memory.social','memory.social_append','memory.graph','images.list','image.read','files.list','stickers.list','diary.read','video.watch','video.watch_miniapp'}
+      'memory.read','memory.remember','memory.social','memory.social_append','memory.graph','images.list','image.read','files.list','stickers.list','diary.read','daily_report.read','video.watch','video.watch_miniapp'}
 READ.add('video.watch_attachment')
-TERMINAL={'voice.hum','voice.speak','math.send','files.send','chat.export','diary.export','reply.send','reply.skip',DRAW_TOOL}
+TERMINAL={'voice.hum','voice.speak','math.send','files.send','chat.export','diary.export','daily_report.send','reply.send','reply.skip',DRAW_TOOL}
 IMAGE_READ={'name':'image.read','description':'读取images.list提供的图片，图片内容随下一次请求提供。',
             'inputSchema':{'type':'object','properties':{'path':{'type':'string','description':'图片代号，如群友发图#后的几位'}},'required':['path']}}
 
@@ -92,6 +92,18 @@ def execute(request,claim,coordinator,base):
         if fallback := failure_text(result):
             return {**result, 'terminal': {'action': 'reply', 'text': fallback}}
         return result
+    if name == 'daily_report.send':
+        from hakimi.tools.daily_report_intent import mark_delivered
+        from hakimi.tools.daily_report_store import submit_send
+        coordinator.enable_post_reply(claim['token'])
+        out = submit_send(coordinator, claim['token'], 'dsh', data.get('day'), Path(base), text=data.get('text'))
+        if out.get('accepted'):
+            claim['_reply_submitted'] = True
+            mark_delivered(base, claim['payload']['session_key'], out['day'])
+            log_tool_call(base, name, 'ok', provider='dsh')
+            return {**out, 'terminal': {'action': 'silent', 'text': ''}}
+        log_tool_call(base, name, out.get('reason', 'error'), provider='dsh')
+        return {'ok': False, 'error': out.get('reason', '日报发送失败')}
     if name in TERMINAL:
         log_tool_call(base,name,'terminal_request',provider='dsh')
         result = terminal(name,data,request.get('text',''))

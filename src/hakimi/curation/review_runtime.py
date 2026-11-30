@@ -4,6 +4,7 @@ import re
 import threading
 from http.client import HTTPException
 
+from hakimi.models.vertex_model import retired_flash
 from hakimi.curation import review_sol_transport
 from hakimi.models import aux_config, gateway_text, video_hydrogen
 
@@ -116,7 +117,8 @@ def _classify_companion_duty(text, base, config_path=None):
         {'role': 'system', 'content': SYSTEM_PROMPT},
         {'role': 'user', 'content': text},
     ]
-    dedicated_review = bool(config.get('qq_flash_low_profile') or config.get('qq_review_sonnet_profile'))
+    dedicated_review = bool(config.get('qq_review_sonnet_profile') or config.get('qq_review_haiku_profile'))
+    has_sol = bool(config.get('qq_review_sol_profile') or config.get('video_selection_profile'))
 
     def limits(model, recover=False):
         return dict(max_tokens=2048 if recover else MAX_OUTPUT_TOKENS, json_mode=True,
@@ -124,6 +126,8 @@ def _classify_companion_duty(text, base, config_path=None):
                     budget_lane='review')
 
     def original(model, recover):
+        if retired_flash(model):
+            raise client.CognitionUnavailable('review_model_retired')
         value = client.complete_primary(config, model, messages, **limits(model, recover))
         try:
             return _review_result(value, model, strict=True,
@@ -132,6 +136,8 @@ def _classify_companion_duty(text, base, config_path=None):
             raise client.CognitionUnavailable('companion_review_invalid_response') from None
 
     def standby(_):
+        if has_sol:
+            return _classify_original_sol(messages, config)
         try:
             settings = (client.review_standby_settings(config) if dedicated_review
                         else client.text_settings(config, 'fast'))
@@ -142,16 +148,7 @@ def _classify_companion_duty(text, base, config_path=None):
                               account='standby' if dedicated_review else None)
 
     try:
-        if config.get('qq_flash_low_profile') and (
-                config.get('qq_review_sol_profile') or config.get('video_selection_profile')):
-            from bili_companion.cognition.flash_duty import FLASH_LOW_MODEL
-
-            try:
-                return original(FLASH_LOW_MODEL, False)
-            except (client.CognitionUnavailable, OSError, HTTPException):
-                pass
-            return _classify_original_sol(messages, config)
-        if dedicated_review or config.get('flash_duty_profile'):
+        if dedicated_review:
             from bili_companion.cognition.flash_duty import run_text_duty
             return run_text_duty(config, 'review', original, standby)
         return standby(None)

@@ -9,6 +9,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, build_opener, ProxyHandler
 
+from hakimi.models.vertex_model import retired_flash
 from hakimi.models.vertex_session import VertexSession, _NoRedirect
 
 
@@ -21,6 +22,10 @@ def backup_config(root):
     except (OSError, ValueError, KeyError, TypeError):
         pass
     return None
+
+
+def _video_duty_fallback(config):
+    return config.get('video_duty_fallback') is True or retired_flash(config.get('fallback_model'))
 
 
 def wire_name(name):
@@ -187,7 +192,7 @@ class ArgonSession(VertexSession):
                                   and message not in ('vertex_budget_paused', 'manual_pause', 'daily_request_limit', 'gateway_busy'))
                 upstream_timeout = (error.get('http_status') == 502 and message == 'upstream_auth_or_transport_failed')
                 legacy_fallback = (config and self.env.get('AGY_LLM_GATEWAY_MODELS') == 'gemini-4-hydrogen'
-                                   and config.get('fallback_model') == 'gemini-3.8-flash-high'
+                                   and _video_duty_fallback(config)
                                    and (upstream_limit or upstream_timeout or message == 'vertex_timeout_before_headers'))
                 if has_video and (monthly or legacy_fallback):
                     self._video_turn = True
@@ -209,7 +214,7 @@ class ArgonSession(VertexSession):
         try:
             return self._provider_request(payload, timeout, config, root, model)
         except NoAvailableAccounts:
-            if not getattr(self, '_video_profile', None) or config.get('fallback_model') != 'gemini-3.8-flash-high':
+            if not getattr(self, '_video_profile', None) or not _video_duty_fallback(config):
                 raise
             remaining = timeout - (time.monotonic() - started)
             if remaining <= 0:

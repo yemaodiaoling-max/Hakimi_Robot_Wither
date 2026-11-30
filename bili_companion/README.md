@@ -13,8 +13,11 @@
 
 ```bash
 .venv/bin/pip install -e "./bili_companion[auth]"
-sudo apt install ffmpeg
+sudo apt install ffmpeg g++
+sh bili_companion/scripts/build-frame-speech-timeline.sh
 ```
+
+Hydrogen 按采样帧的实际时间戳接收画面，以及相邻帧之间和末帧之后的原声与本地 WeNet 转写。C++ 程序和 FFmpeg 负责抽帧、对齐及切分音轨。
 
 设置面板保存后会生成 `deploy/watcher.json`、`deploy/bridge.json`，并启动 `hakimi-bilibili-watcher`、`hakimi-memory-bridge.timer`。
 

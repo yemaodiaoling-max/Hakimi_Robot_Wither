@@ -1,0 +1,8 @@
+[Unit]
+Description=Generate Hakimi daily tech and AI report at 08:00 New York
+[Timer]
+OnCalendar=*-*-* 08:00:00 America/New_York
+RandomizedDelaySec=240
+Persistent=true
+[Install]
+WantedBy=timers.target

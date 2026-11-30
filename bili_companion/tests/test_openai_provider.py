@@ -19,14 +19,26 @@ class OpenAIProviderTests(unittest.TestCase):
 
     def test_explicit_upper_is_not_claimed_official_count_and_output_reasoning_limit(self):
         client=self.client(reasoning_effort='low')
-        self.assertEqual(client.count_tokens('gemini-3.8-flash-high',self.payload()),8192)
+        self.assertEqual(client.count_tokens('sample-video-model',self.payload()),8192)
         self.assertEqual(client.count_kind,'configured_upper_bound')
-        data=client._prepare('gemini-3.8-flash-high',self.payload())
+        data=client._prepare('sample-video-model',self.payload())
         self.assertEqual(data['max_completion_tokens'],64)
         self.assertEqual(data['reasoning_effort'],'low')
         self.assertEqual(data['messages'][0],{'role':'system','content':'trusted persona'})
         self.assertNotIn('tools',data)
         self.assertEqual(data['response_format'],{'type':'json_object'})
+
+    def test_retired_model_never_reaches_network(self):
+        client = self.client()
+        model = 'gemini-3.8-flash-high'
+        with patch('bili_companion.cognition.openai_provider.build_opener') as network:
+            with self.assertRaisesRegex(CognitionUnavailable, 'provider_model_retired'):
+                client.count_tokens(model, self.payload())
+            with self.assertRaisesRegex(CognitionUnavailable, 'provider_model_retired'):
+                client.generate(model, self.payload())
+            with self.assertRaisesRegex(CognitionUnavailable, 'provider_model_retired'):
+                client.usage_snapshot(model)
+            network.assert_not_called()
 
     def test_panel_cost_requires_attribution_and_zero_counter_progress(self):
         from decimal import Decimal

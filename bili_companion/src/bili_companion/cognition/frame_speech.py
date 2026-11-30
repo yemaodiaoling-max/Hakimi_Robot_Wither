@@ -68,14 +68,42 @@ def media_parts(source, root, duration, has_audio, *, retain_frames_without_spee
     return parts, len(frames)*1024 + text_bytes, bool(speech)
 
 
-if __name__ == '__main__':
-    import numpy as np
+def _recognizer():
     import sherpa_onnx
-    engine = sherpa_onnx.OfflineRecognizer.from_wenet_ctc(model=str(WENET/'model.int8.onnx'),
+    return sherpa_onnx.OfflineRecognizer.from_wenet_ctc(model=str(WENET/'model.int8.onnx'),
         tokens=str(WENET/'tokens.txt'), num_threads=2)
-    with wave.open(sys.argv[1], 'rb') as source:
-        pcm = np.frombuffer(source.readframes(source.getnframes()), dtype='<i2').astype(np.float32)/32768
+
+
+def _decode(engine, path):
+    import numpy as np
+    with wave.open(path, 'rb') as source:
+        samples = np.frombuffer(source.readframes(source.getnframes()), dtype='<i2')
+    if samples.size == 0 or int(np.abs(samples.astype(np.int32)).max()) <= 100:
+        return ''
+    pcm = samples.astype(np.float32) / 32768
     stream = engine.create_stream()
     stream.accept_waveform(16000, pcm)
     engine.decode_stream(stream)
-    print(json.dumps(stream.result.text.strip()))
+    return stream.result.text.strip()
+
+
+def _batch(paths):
+    import fcntl
+    # Serialize batch inference across the QQ and live workers on this host.
+    with (WENET/'model.int8.onnx').open('rb') as model:
+        fcntl.flock(model, fcntl.LOCK_EX)
+        engine = _recognizer()
+        transcripts = []
+        for path in paths:
+            try:
+                transcripts.append(_decode(engine, path))
+            except (RuntimeError, OSError, ValueError, wave.Error):
+                transcripts.append('')
+        return transcripts
+
+
+if __name__ == '__main__':
+    if sys.argv[1] == '--batch':
+        print(json.dumps(_batch(sys.argv[2:])))
+    else:
+        print(json.dumps(_decode(_recognizer(), sys.argv[1])))

@@ -16,7 +16,8 @@ import tempfile
 from threading import local
 from urllib.error import HTTPError
 from urllib.request import Request,build_opener,ProxyHandler,HTTPSHandler
-from .gateway import CognitionUnavailable, NATIVE_VIDEO_SOURCES, hydrogen_mp4
+from .gateway import (CognitionUnavailable, INTERLEAVED_SPEECH, NATIVE_VIDEO_SOURCES,
+                      hydrogen_mp4, hydrogen_relay_video, reject_retired_model)
 from .provider_probe import _endpoint,_NoRedirect
 
 
@@ -58,7 +59,7 @@ class OpenAICompatibleClient:
         if type(input_token_upper_bound) is not int or not 1<=input_token_upper_bound<=200000:
             raise ValueError('verified input token upper bound required')
         limit_names={'max_output_tokens'} if wire_protocol=='responses' else {'max_tokens','max_completion_tokens'}
-        if media_mode not in {'frames_audio','frames_transcript','native_video','mp4_image_url','text_only'} or output_limit_parameter not in limit_names:
+        if media_mode not in {'frames_audio','frames_transcript',INTERLEAVED_SPEECH,'native_video','mp4_image_url','text_only'} or output_limit_parameter not in limit_names:
             raise ValueError('unsupported media or output limit mode')
         if reasoning_effort not in {None,'low','medium','high'}:raise ValueError('invalid reasoning effort')
         if (api_key is None)==(api_key_file is None) or not 1<=timeout<=180:
@@ -100,6 +101,12 @@ class OpenAICompatibleClient:
 
     def _media(self,part,model):
         blob=part['inlineData']
+        if self.media_mode == INTERLEAVED_SPEECH:
+            from .frame_speech_interleaved import inline_media_parts
+            parts, bound, has_speech = inline_media_parts(blob)
+            self._prepared.media_sources = dict(video='local-timestamped-frames',
+                audio='local-wenet-interval-transcript' if has_speech else 'unavailable')
+            return parts, bound
         if blob.get('mimeType')!='video/mp4':
             raise CognitionUnavailable('provider_media_unsupported')
         encoded=blob.get('data')
@@ -170,6 +177,7 @@ class OpenAICompatibleClient:
         except Exception:raise CognitionUnavailable('provider_media_conversion_failed') from None
 
     def _prepare(self,model,payload):
+        reject_retired_model(model)
         if type(model) is not str or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._/-]{0,159}',model):
             raise ValueError('invalid model ID')
         contents=payload.get('contents',[])
@@ -200,7 +208,7 @@ class OpenAICompatibleClient:
             'inlineData' not in part and 'fileData' not in part
             for content in contents for part in content['parts'])
         output_ceiling=8192 if model=='gemini-4-hydrogen-high' or self.media_mode=='frames_transcript' or long_text else 2048
-        if hydrogen_mp4(model, self.media_mode):
+        if hydrogen_relay_video(model, self.media_mode):
             output_ceiling=4096
         if type(maximum) is not int or not 1<=maximum<=output_ceiling:raise ValueError('bounded output required')
         messages=[];media_count=0;media_tokens=0;text_bytes=0
@@ -227,6 +235,15 @@ class OpenAICompatibleClient:
         # envelope is physically enforced above: <=12 low-resolution frames and
         # <=30s mono audio. Per-frame4096/per-second1024 plus2048 wrapper margin
         # intentionally exceed documented Gemini static low-resolution costs.
+        if self.media_mode == INTERLEAVED_SPEECH and media_count:
+            from .frame_speech_interleaved import SYSTEM_NOTE
+            if system:
+                note = '\n' + SYSTEM_NOTE
+                messages[0]['content'] += note
+            else:
+                note = SYSTEM_NOTE
+                messages.insert(0, dict(role='system', content=note))
+            text_bytes += len(note.encode())
         wrapper_bound=8192 if self.wire_protocol=='responses' else 2048
         envelope=dict(text_bytes=text_bytes,media_count=media_count,
             conservative_tokens=text_bytes+media_tokens+wrapper_bound)
@@ -242,7 +259,7 @@ class OpenAICompatibleClient:
                     messages[0]['content']+='\n'+note
                 else:
                     messages.insert(0,dict(role='system',content=note))
-        elif self.media_mode != 'text_only':
+        elif self.media_mode not in {'text_only', INTERLEAVED_SPEECH}:
             data['temperature']=generation.get('temperature',.3)
         data[self.output_limit_parameter]=maximum
         if self.reasoning_effort is not None and self.reasoning_effort_model in (None,model):
@@ -259,6 +276,7 @@ class OpenAICompatibleClient:
 
     def usage_snapshot(self,model,*,timeout=None):
         """Read cumulative accounting from the configured origin, without retries."""
+        reject_retired_model(model)
         try:
             url=self.base_url+'/usage'
             opener=build_opener(ProxyHandler({}),HTTPSHandler(context=ssl.create_default_context()),_NoRedirect())
@@ -312,6 +330,7 @@ class OpenAICompatibleClient:
         return None
 
     def generate(self,model,payload):
+        reject_retired_model(model)
         self.last_http_status=None
         self.last_error_features=()
         self.last_provider_code=None

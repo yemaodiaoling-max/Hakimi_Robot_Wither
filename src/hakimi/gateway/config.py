@@ -17,12 +17,11 @@ TLS_KEY_NAME = "gateway-tls-key.pem"
 CONFIG_NAME = "gateway.json"
 UPSTREAM_KEY_NAME = "upstream.key"
 # Internal tier names used by the Hakimi clients; each maps to a real upstream model.
-INTERNAL_MODELS = ("gemini-4-argon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite")
+INTERNAL_MODELS = ("gemini-4-argon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-3.5-flash-lite")
 TIER_LABELS = {
     "gemini-4-argon": "主回复模型",
     "gemini-4-carbon": "强推理模型（详细推导、考据、解题）",
     "gemini-4-hydrogen": "轻量模型（复盘、梳理、桌宠、视频选片）",
-    "gemini-3.8-flash": "轻量模型（旧名称，同上）",
     "gemini-3.5-flash-lite": "视频观察模型（看视频、直播抽帧）",
 }
 DEFAULT_CONFIG = {

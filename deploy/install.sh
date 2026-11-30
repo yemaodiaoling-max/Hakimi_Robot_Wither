@@ -57,6 +57,10 @@ echo "==> installing hakimi${EXTRAS:+[$EXTRAS]}"
 if has video; then
   echo "==> installing the video module (bili_companion)"
   "$VENV/bin/pip" install -q -e "$VIDEO[auth]"
+  if [ -f "$VIDEO/scripts/build-frame-speech-timeline.sh" ]; then
+    echo "==> building the video frame and speech timeline helper (requires a C++ compiler)"
+    bash "$VIDEO/scripts/build-frame-speech-timeline.sh"
+  fi
   command -v ffmpeg >/dev/null || echo "   ! ffmpeg not found: sudo apt install ffmpeg (needed to watch videos)"
 fi
 
