@@ -95,7 +95,7 @@ FEATURES = (
     Feature("diary", "私有日记", "每晚 22:30（纽约时间）写一篇日记并由 Terra 配图，可导出 PDF",
             ("features.diary_daily", "features.diary_store", "features.diary_latex"), ("diary.read", "diary.export"),
             (Switch("timer", "hakimi-diary.timer"),)),
-    Feature("daily_report", "哈基米科技早报", "每天美东时间 08:00 采编科技与 AI 资讯（不含时政）生成 2–3 页 A4 PDF 日报，仅在 QQ 提及时按需末尾注入",
+    Feature("daily_report", "哈基米科技早报", "每天美东时间 08:00 采编科技与 AI 资讯（不含时政）生成 2–3 页 A4 日报（QQ 端逐页切图发送），仅在 QQ 提及时按需末尾注入",
             ("features.daily_report_job", "tools.daily_report_store", "tools.daily_report_latex", "tools.daily_report_intent"),
             ("daily_report.read", "daily_report.send"),
             (Switch("timer", "hakimi-daily-report.timer"),)),

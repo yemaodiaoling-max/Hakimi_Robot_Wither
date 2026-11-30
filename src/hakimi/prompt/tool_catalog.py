@@ -76,7 +76,7 @@ TOOLS = [
     tool("diary.export", "用户说想看日记、把日记发来或要日记PDF时调用，即使没说PDF；编译图文日记并发送到当前会话，成功后清理临时PDF。指定某天可将since和until设为同一天。", {
         "until": field("截止日期YYYY-MM-DD，默认今天"), "since": field("可选起始日期YYYY-MM-DD")}),
     tool("daily_report.read", "读取已存档的哈基米每日科技与AI早报正文（不含时政）；用于群友询问日报内容、总结要点或追问细节。", {"day": field("可选日期YYYY-MM-DD；默认最新一期")}),
-    tool("daily_report.send", "将已存档的2-3页A4哈基米科技AI日报PDF发送到当前QQ会话，并在送达后清理临时文件。提交后本轮结束。", {
+    tool("daily_report.send", "将已存档的2-3页A4哈基米科技AI日报逐页渲染成高清图片发送到当前QQ会话，并在送达后清理临时文件。提交后本轮结束。", {
         "day": field("可选日期YYYY-MM-DD；默认最新一期"),
         "text": field("可选的极短纯口语开场白")}),
     tool("images.list", "需要看图时取得本轮图片代号对应的可读路径，再用宿主看图工具读取。"),

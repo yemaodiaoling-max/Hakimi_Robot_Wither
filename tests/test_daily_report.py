@@ -234,3 +234,46 @@ class DailyReportTests(unittest.TestCase):
     def test_schedule_window_respects_new_york_time(self):
         outside = datetime(2026, 11, 30, 14, 0, tzinfo=store.ZONE)
         self.assertEqual(job.daily(outside, base=self.base)['status'], 'outside_window')
+
+    def test_submit_send_slices_pdf_into_page_images_and_cleans_up(self):
+        from hakimi.bridge.turn_coordinator import TurnCoordinator
+        from hakimi.chat import file_delivery
+
+        saved = store.save_report(self.base, '2026-11-30', sample_report('2026-11-30'), 'test')
+        self.assertEqual(len(saved['page_images']), saved['pdf_pages'])
+        for img in saved['page_images']:
+            self.assertTrue(Path(img).is_file())
+
+        coordinator = TurnCoordinator(self.base)
+        coordinator.publish({
+            'session_key': 'group:300',
+            'trigger_id': 'trig-img',
+            'reply_target_message_id': 'm1',
+            'recent_context_messages': [
+                {'session_key': 'group:300', 'message_id': 'm1', 'user_id': '456', 'text': '把今天日报发给我'},
+            ],
+        })
+        claim = coordinator.claim_primary()
+        coordinator.enable_post_reply(claim['token'])
+        res = store.submit_send(coordinator, claim['token'], 'gemini', None, self.base, text='给你切好图啦')
+        self.assertTrue(res['accepted'])
+        self.assertEqual(res['image_count'], saved['pdf_pages'])
+
+        outbox = [json.loads(line) for line in (self.base / 'state/outbox.jsonl').read_text(encoding='utf-8').splitlines() if line.strip()]
+        segs = outbox[-1]['segments']
+        self.assertEqual(segs[0], '给你切好图啦')
+        img_segs = [s for s in segs if s.startswith('[CQ:file,')]
+        self.assertEqual(len(img_segs), saved['pdf_pages'])
+        for s in img_segs:
+            self.assertIn('.jpg', s)
+            self.assertIn('mode=auto', s)
+            self.assertNotIn('.pdf', s)
+
+        # Temporary staged images must be hidden from files.list menu
+        self.assertEqual(file_delivery.menu('group:300', self.base), [])
+
+        # cleanup removes all temporary staged page images and writes receipt
+        store.cleanup(segs, self.base, res['reply_id'], 'delivered')
+        out_dir = file_delivery.directory('group:300', self.base)
+        self.assertEqual(list(out_dir.glob('_daily_report_*')), [])
+        store.wait_sent(self.base, res['reply_id'], timeout=1)

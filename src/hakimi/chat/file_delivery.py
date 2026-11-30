@@ -89,7 +89,7 @@ def menu(session, base, limit=16):
     entries = []
     with os.scandir(root) as scan:
         for entry in scan:
-            if entry.name.startswith(('_math_render_', '_drawing_')):continue
+            if entry.name.startswith(('_math_render_', '_drawing_', '_daily_report_')):continue
             try:entries.append((entry, entry.stat()))
             except OSError:continue
     rows = []

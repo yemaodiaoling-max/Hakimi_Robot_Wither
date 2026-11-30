@@ -10,10 +10,12 @@ import time
 import uuid
 from datetime import date, datetime
 from pathlib import Path
+from urllib.parse import unquote
 from zoneinfo import ZoneInfo
 
 ZONE = ZoneInfo('America/New_York')
 PDF_NAME_RE = re.compile(r'daily_report_\d{4}-\d{2}-\d{2}_[0-9a-f]{16}\.pdf')
+IMAGE_NAME_RE = re.compile(r'_daily_report_\d{4}-\d{2}-\d{2}_[0-9a-f]{16}_p\d{2}\.jpg')
 
 
 def project(base) -> Path:
@@ -230,6 +232,8 @@ def save_report(base, day: str, report: dict, provider: str) -> dict:
 
     stored['pdf_path'] = str(pdf_path)
     stored['tex_path'] = str(latex_dir / 'daily_report.tex')
+    page_paths = render_page_images(base, stored)
+    stored['page_images'] = [str(p) for p in page_paths]
     md_text = render_markdown(stored)
     md_tmp = (day_dir / 'report.md').with_suffix('.tmp')
     md_tmp.write_text(md_text, encoding='utf-8')
@@ -276,9 +280,46 @@ def _ensure_pdf(base, row: dict) -> Path:
     return pdf_path
 
 
+def render_page_images(base, row: dict, *, dpi: int = 150) -> list[Path]:
+    """Render each A4 page of the daily report PDF into cached JPEG images."""
+    from PIL import Image
+    import pymupdf
+
+    day = row['day']
+    pdf_path = _ensure_pdf(base, row)
+    pdf_mtime = pdf_path.stat().st_mtime
+    pages_dir = folder(base) / day / 'pages'
+    pages_dir.mkdir(parents=True, exist_ok=True)
+
+    expected = int(row.get('pdf_pages') or 0)
+    if expected > 0:
+        cached = [pages_dir / f'page-{i:02d}.jpg' for i in range(1, expected + 1)]
+        if all(p.is_file() and p.stat().st_mtime >= pdf_mtime for p in cached):
+            return cached
+
+    rendered: list[Path] = []
+    with pymupdf.open(pdf_path) as doc:
+        for idx, page in enumerate(doc, 1):
+            dest = pages_dir / f'page-{idx:02d}.jpg'
+            if dest.is_file() and dest.stat().st_mtime >= pdf_mtime:
+                rendered.append(dest)
+                continue
+            pix = page.get_pixmap(dpi=dpi, alpha=False)
+            tmp = pages_dir / f'.page-{idx:02d}.jpg.tmp'
+            with Image.frombytes('RGB', (pix.width, pix.height), pix.samples) as img:
+                img.save(tmp, format='JPEG', quality=88, optimize=True)
+            os.replace(tmp, dest)
+            rendered.append(dest)
+    keep = {p.name for p in rendered}
+    for stale in pages_dir.glob('page-*.jpg'):
+        if stale.name not in keep:
+            stale.unlink(missing_ok=True)
+    return rendered
+
+
 def submit_send(coordinator, token, provider, day, base, text=None) -> dict:
     from hakimi.chat.file_delivery import directory
-    from hakimi.chat.reply_format import text_bubbles
+    from hakimi.chat.reply_format import MAX_REPLY_SEGMENTS, text_bubbles
 
     if not coordinator.check_token(token, provider):
         return {'accepted': False, 'reason': 'stale_owner'}
@@ -294,20 +335,40 @@ def submit_send(coordinator, token, provider, day, base, text=None) -> dict:
             avail = ', '.join(r['day'] for r in rows[-7:])
             raise ValueError(f'{target_day} 还没有哈基米日报' + (f'；已有：{avail}' if avail else ''))
     coordinator.record_progress(token)
-    pdf_path = _ensure_pdf(base, row)
+    page_paths = render_page_images(base, row)[:MAX_REPLY_SEGMENTS]
     payload = coordinator.snapshot()['payload']
     out = directory(payload['session_key'], base)
     out.mkdir(parents=True, exist_ok=True)
-    name = f"daily_report_{row['day']}_{uuid.uuid4().hex[:16]}.pdf"
-    target = out / name
-    shutil.copyfile(pdf_path, target)
-    segments = text_bubbles(text.strip()) if isinstance(text, str) and text.strip() else []
+    batch_id = uuid.uuid4().hex[:16]
+    staged: list[tuple[str, Path]] = []
+    for idx, src_img in enumerate(page_paths, 1):
+        name = f"_daily_report_{row['day']}_{batch_id}_p{idx:02d}.jpg"
+        dest = out / name
+        shutil.copyfile(src_img, dest)
+        staged.append((name, dest))
+
+    segments = text_bubbles(text.strip())[:1] if isinstance(text, str) and text.strip() else []
+    max_text = max(0, MAX_REPLY_SEGMENTS - len(staged))
+    segments = segments[:max_text]
+
     coordinator.record_progress(token)
-    result = coordinator.submit_reply(token, segments, provider, files=[{'name': name, 'mode': 'file'}])
+    result = coordinator.submit_reply(
+        token,
+        segments,
+        provider,
+        files=[{'name': name, 'mode': 'auto'} for name, _ in staged],
+    )
     if not result.get('accepted'):
-        target.unlink(missing_ok=True)
+        for _, dest in staged:
+            dest.unlink(missing_ok=True)
     else:
-        result = dict(result, day=row['day'], title=row.get('title', ''), pdf_pages=row.get('pdf_pages', 0))
+        result = dict(
+            result,
+            day=row['day'],
+            title=row.get('title', ''),
+            pdf_pages=row.get('pdf_pages', 0),
+            image_count=len(staged),
+        )
     return result
 
 
@@ -356,8 +417,8 @@ def cleanup(segments, base, reply_id, status):
         match = SEGMENT.fullmatch(text)
         if not match:
             continue
-        name = match[1]
-        if not PDF_NAME_RE.fullmatch(name):
+        name = unquote(match[1])
+        if not (IMAGE_NAME_RE.fullmatch(name) or PDF_NAME_RE.fullmatch(name)):
             continue
         for path in (Path(base) / 'state/outgoing_files').glob('*/' + name):
             if path.resolve() == path.absolute():
