@@ -1,5 +1,6 @@
 """Resolve retired Flash model preferences before selecting an inference model."""
 HYDROGEN = 'gemini-4-hydrogen'
+QQ_REPLY_WAIT_FACTOR = 1.5
 HYDROGEN_LOW = 'gemini-4-hydrogen-low'
 _RETIRED_FLASH = 'gemini-3.8-flash'
 

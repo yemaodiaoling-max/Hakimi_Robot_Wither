@@ -1,3 +1,5 @@
+from contextlib import nullcontext
+from io import BytesIO
 import json
 from pathlib import Path
 import subprocess
@@ -81,43 +83,67 @@ class LiveStallTests(unittest.TestCase):
 
     def test_stalled_stream_is_reported_before_the_timeout(self):
         recorder = self.recorder(stall_seconds=.3)
-        recorder._grew_at = time.monotonic()
-        started = time.monotonic()
-        with self.assertRaisesRegex(MediaError, "live_stalled"):
-            recorder.next_clip(timeout=5)
-        self.assertLess(time.monotonic() - started, 2)
+        stopped = threading.Event()
+
+        def unchanged_progress():
+            while not stopped.is_set():
+                yield from (b"frame=1\n", b"out_time_us=500000\n", b"progress=continue\n")
+                stopped.wait(.05)
+
+        recorder._proc.stdout = nullcontext(unchanged_progress())
+        thread = threading.Thread(target=recorder._read_progress)
+        thread.start()
+        try:
+            started = time.monotonic()
+            with self.assertRaisesRegex(MediaError, "live_stalled"):
+                recorder.next_clip(timeout=2)
+            self.assertLess(time.monotonic() - started, 1)
+        finally:
+            stopped.set()
+            thread.join()
 
     def test_no_data_yet_waits_for_the_normal_timeout(self):
         recorder = self.recorder(stall_seconds=.1)
+        recorder._proc.stdout = BytesIO(b"frame=0\nout_time_us=N/A\nprogress=continue\n")
+        recorder._read_progress()
         started = time.monotonic()
         with self.assertRaises(TimeoutError):
             recorder.next_clip(timeout=.4)
         self.assertGreaterEqual(time.monotonic() - started, .35)
 
-    def test_slow_but_growing_stream_gets_extra_time(self):
-        recorder = self.recorder(stall_seconds=1)
-        recorder._grew_at = time.monotonic()
-        stop = threading.Event()
-        def trickle():
-            while not stop.wait(.05):
-                recorder._grew_at = time.monotonic()
-        def deliver():
-            time.sleep(.7)
-            path = recorder.directory / "part_000000.mp4"
-            path.write_bytes(b"synthetic")
-            with recorder._condition:
-                recorder._queue.append((0, path))
-                recorder._condition.notify_all()
-        threads = [threading.Thread(target=trickle), threading.Thread(target=deliver)]
-        for thread in threads: thread.start()
+    def test_buffered_mp4_can_finish_after_the_regular_timeout(self):
+        recorder = LiveRecorder(MediaTarget("https://x.live/v", {}, "room", "live", True),
+                                self.root, stall_seconds=.3)
+        recorder.directory.mkdir()
+        path = recorder.directory / "part_000000.mp4"
+        path.write_bytes(b"synthetic")
+        stopped = threading.Event()
+
+        def advancing_progress():
+            # The open MP4 stays the same size until the next segment opens.
+            for index in range(1, 16):
+                yield f"out_time_us={index * 50000}\n".encode()
+                yield b"progress=continue\n"
+                if stopped.wait(.05):
+                    return
+            (recorder.directory / "part_000001.mp4").touch()
+
+        proc = Mock(stdout=nullcontext(advancing_progress()))
+        proc.poll.return_value = None
+        with patch("bili_companion.media.capture.subprocess.Popen", return_value=proc) as spawn:
+            recorder.start()
         try:
             with patch("bili_companion.media.capture.subprocess.run",
                        return_value=subprocess.CompletedProcess([], 0, json.dumps(PROBE).encode())):
-                chunk = recorder.next_clip(timeout=.5)
+                chunk = recorder.next_clip(timeout=.6)
         finally:
-            stop.set()
-            for thread in threads: thread.join()
+            stopped.set()
+            recorder.stop()
+        self.assertEqual(spawn.call_args.kwargs["stdout"], subprocess.PIPE)
+        self.assertIn("pipe:1", spawn.call_args.args[0])
         self.assertEqual(chunk.start, 0)
+        self.assertEqual(chunk.end, 29.8)
+        self.assertFalse(recorder.directory.exists())
 
     def test_ended_stream_carries_ffmpeg_reason(self):
         recorder = self.recorder()

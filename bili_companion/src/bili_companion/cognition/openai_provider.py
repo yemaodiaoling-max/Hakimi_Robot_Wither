@@ -16,6 +16,7 @@ import tempfile
 from threading import local
 from urllib.error import HTTPError
 from urllib.request import Request,build_opener,ProxyHandler,HTTPSHandler
+from ..media.probe import probe_clip
 from .gateway import (CognitionUnavailable, INTERLEAVED_SPEECH, NATIVE_VIDEO_SOURCES,
                       hydrogen_mp4, hydrogen_relay_video, reject_retired_model)
 from .provider_probe import _endpoint,_NoRedirect
@@ -117,29 +118,22 @@ class OpenAICompatibleClient:
         try:
             with tempfile.TemporaryDirectory(prefix='bili-provider-') as temporary:
                 root=Path(temporary); source=root/'clip.mp4';source.write_bytes(raw)
-                probe=subprocess.run(['ffprobe','-v','error','-show_entries','format=duration:stream=codec_type',
-                    '-of','json',str(source)],capture_output=True,check=True,timeout=15)
-                info=json.loads(probe.stdout)
-                duration=float(info['format']['duration'])
-                streams={s['codec_type'] for s in info['streams']}
-                if not math.isfinite(duration) or not 0<duration<=30.1 or 'video' not in streams:
-                    raise ValueError('bounded video required')
+                duration, has_audio = probe_clip(source)
                 if self.media_mode=='frames_transcript':
                     from .frame_speech import media_parts
-                    parts, bound, has_speech = media_parts(source, root, duration, 'audio' in streams,
+                    parts, bound, has_speech = media_parts(source, root, duration, has_audio,
                         retain_frames_without_speech=self.retain_frames_without_speech)
                     self._prepared.media_sources = dict(video='local-timestamped-frames',
                         audio='local-wenet-transcript' if has_speech else 'unavailable')
                     return parts, bound
                 joint_mp4 = hydrogen_mp4(model, self.media_mode)
-                has_audio = 'audio' in streams
                 if not has_audio and not joint_mp4:
                     raise ValueError('real audio and video required')
                 if self.media_mode in {'mp4_image_url','native_video'}:
                     bounded=root/'bounded.mp4'
                     frame_filter = f'fps={min(2., 8/duration):.6f}:round=up' if joint_mp4 else 'fps=0.2'
                     subprocess.run(['ffmpeg','-nostdin','-hide_banner','-loglevel','error','-i',str(source),
-                        '-t','30','-map','0:v:0','-map','0:a:0?','-vf',f'{frame_filter},scale=320:320:force_original_aspect_ratio=decrease:force_divisible_by=2','-c:v','libx264','-preset','ultrafast',
+                        '-t',str(duration),'-map','0:v:0','-map','0:a:0?','-vf',f'{frame_filter},scale=320:320:force_original_aspect_ratio=decrease:force_divisible_by=2','-c:v','libx264','-preset','ultrafast',
                         '-crf','30','-c:a','aac','-ac','1','-ar','16000','-b:a','32k',str(bounded)],
                         capture_output=True,check=True,timeout=40)
                     checked=subprocess.run(['ffprobe','-v','error','-count_frames','-show_entries',
@@ -165,7 +159,7 @@ class OpenAICompatibleClient:
                     capture_output=True,check=True,timeout=30)
                 audio=root/'audio.wav'
                 subprocess.run(['ffmpeg','-nostdin','-hide_banner','-loglevel','error','-i',str(source),
-                    '-vn','-ac','1','-ar','16000','-c:a','pcm_s16le',str(audio)],capture_output=True,check=True,timeout=30)
+                    '-t',str(duration),'-vn','-ac','1','-ar','16000','-c:a','pcm_s16le',str(audio)],capture_output=True,check=True,timeout=30)
                 frames=sorted(root.glob('frame-*.jpg'))
                 if not 1<=len(frames)<=12 or audio.stat().st_size>2*1024*1024:raise ValueError()
                 parts=[dict(type='text',text='以下是片段按0.2fps提取的低清实际采样帧，按时间顺序排列；不是连续逐帧覆盖。后附本片段完整音轨。')]
@@ -233,7 +227,7 @@ class OpenAICompatibleClient:
         if not messages:raise ValueError('empty request')
         # UTF-8 byte count conservatively bounds text tokenization; the media
         # envelope is physically enforced above: <=12 low-resolution frames and
-        # <=30s mono audio. Per-frame4096/per-second1024 plus2048 wrapper margin
+        # <=31s mono audio including muxing tails. Per-frame4096/per-second1024 plus2048 wrapper margin
         # intentionally exceed documented Gemini static low-resolution costs.
         if self.media_mode == INTERLEAVED_SPEECH and media_count:
             from .frame_speech_interleaved import SYSTEM_NOTE

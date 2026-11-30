@@ -23,6 +23,7 @@ from urllib.request import Request, build_opener, HTTPSHandler, ProxyHandler
 
 from hakimi.core.http import NoRedirect as _NoRedirect
 from hakimi.models.tool_history import compact_contents
+from hakimi.models.vertex_model import QQ_REPLY_WAIT_FACTOR
 
 # Byte offsets into the first prompt text. Comparing these hashes between
 # consecutive requests shows where the cacheable prefix stops matching.
@@ -159,7 +160,10 @@ class VertexSession:
         try:
             # Socket inactivity is bounded independently of the whole tool loop.
             # Partial text is kept internal; QQ still receives one completed turn.
-            read_timeout = min(timeout, 200 if model == 'gemini-4-carbon' else 48)
+            reply_factor = QQ_REPLY_WAIT_FACTOR if getattr(self, '_qq_vertex_reply', False) else 1
+            if reply_factor != 1:
+                req.add_header('X-Hakimi-QQ-Reply', '1')
+            read_timeout = min(timeout, (200 if model == 'gemini-4-carbon' else 48) * reply_factor)
             progress = getattr(self, '_carbon_progress', None)
             if progress:
                 read_timeout = min(timeout, progress.remaining())
@@ -434,6 +438,8 @@ class VertexSession:
 
     def generate(self, prompt, coordinator, claim, *, timeout=None):
         limit = self.timeout if timeout is None else timeout
+        if timeout is None and getattr(self, '_qq_vertex_reply', False) and not getattr(self, '_video_turn', False):
+            limit *= QQ_REPLY_WAIT_FACTOR
         if isinstance(limit, bool) or not isinstance(limit, (int, float)) or not limit > 0:
             raise ValueError('turn timeout must be a positive number')
         from hakimi.prompt.prompt_budget import estimate_tokens

@@ -43,7 +43,7 @@ def media_parts(source, root, duration, has_audio, *, retain_frames_without_spee
     if has_audio:
         wav = root/'speech.wav'
         subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-i', str(source), '-map', '0:a:0',
-                        '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', str(wav)],
+                        '-t', str(duration), '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', str(wav)],
                        capture_output=True, check=True, timeout=30)
         with wave.open(str(wav), 'rb') as audio:
             samples = array('h', audio.readframes(audio.getnframes()))

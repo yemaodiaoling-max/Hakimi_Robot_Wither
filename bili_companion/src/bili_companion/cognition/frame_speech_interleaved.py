@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from ..media.probe import probe_clip
 from .frame_speech import VOICE_PYTHON
 from .gateway import CognitionUnavailable
 
@@ -63,15 +64,8 @@ def _materialize(encoded):
             root = Path(temporary)
             source = root / 'clip.mp4'
             source.write_bytes(raw)
-            probe = subprocess.run(['ffprobe', '-v', 'error', '-show_entries',
-                'format=duration:stream=codec_type', '-of', 'json', str(source)],
-                capture_output=True, check=True, timeout=15)
-            info = json.loads(probe.stdout)
-            duration = float(info['format']['duration'])
-            streams = {item['codec_type'] for item in info['streams']}
-            if not math.isfinite(duration) or not 0 < duration <= 30.1 or 'video' not in streams:
-                raise ValueError('bounded video required')
-            return media_parts(source, root, duration, 'audio' in streams)
+            duration, has_audio = probe_clip(source)
+            return media_parts(source, root, duration, has_audio)
     except CognitionUnavailable:
         raise
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):

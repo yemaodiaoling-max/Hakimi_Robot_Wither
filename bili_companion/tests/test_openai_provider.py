@@ -5,9 +5,23 @@ import unittest
 from unittest.mock import patch
 from bili_companion.cognition.openai_provider import OpenAICompatibleClient
 from bili_companion.cognition.gateway import CognitionUnavailable
+from bili_companion.media.probe import probe_clip
 
 
 class OpenAIProviderTests(unittest.TestCase):
+    def test_muxing_tail_on_a_complete_thirty_second_picture_track(self):
+        with patch('bili_companion.media.probe.subprocess.run') as ffprobe:
+            for picture, total, accepted in [(30, 30.123, True), (30.5, 30.6, False), (30, 31.5, False)]:
+                with self.subTest(picture=picture, total=total):
+                    ffprobe.return_value.stdout = json.dumps({
+                        'streams': [{'codec_type': 'video', 'duration': str(picture)}, {'codec_type': 'audio'}],
+                        'format': {'duration': str(total)}})
+                    if accepted:
+                        self.assertEqual(probe_clip('clip.mp4'), (total, True))
+                    else:
+                        with self.assertRaises(ValueError):
+                            probe_clip('clip.mp4')
+
     def client(self,**kw):
         return OpenAICompatibleClient('https://provider.test/v1',api_key='synthetic-test-key',
                                       input_token_upper_bound=8192,**kw)

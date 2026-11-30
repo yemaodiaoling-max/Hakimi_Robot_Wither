@@ -1,4 +1,4 @@
-"""Typeset Hakimi Daily Tech & AI Report (A4, 2-3 pages) with XeLaTeX."""
+"""Typeset Hakimi Daily Tech & AI Report (A4, 2-3 pages, mobile-friendly) with XeLaTeX."""
 from __future__ import annotations
 
 import re
@@ -22,44 +22,64 @@ _ESC = {
 
 _PROFILES = {
     'relaxed': {
-        'pt': '11pt',
-        'margin_lr': '18mm',
-        'margin_tb': '19mm',
-        'linespread': '1.36',
-        'box_pad': '3.4mm',
-        'sec_space': '3.5mm',
-        'item_gap': '3.2mm',
-        'col_sep': '6mm',
+        'body_pt': '14pt',
+        'lead_pt': '22.5pt',
+        'title_pt': '23pt',
+        'title_lead': '29pt',
+        'sec_pt': '15.5pt',
+        'sec_lead': '20pt',
+        'head_pt': '14.5pt',
+        'head_lead': '20.5pt',
+        'margin_lr': '21mm',
+        'margin_tb': '20mm',
+        'box_pad': '4.2mm',
+        'sec_space': '5.5mm',
+        'item_gap': '4.5mm',
     },
     'normal': {
-        'pt': '10pt',
-        'margin_lr': '16mm',
-        'margin_tb': '17mm',
-        'linespread': '1.24',
-        'box_pad': '2.8mm',
-        'sec_space': '2.6mm',
-        'item_gap': '2.4mm',
-        'col_sep': '5.5mm',
+        'body_pt': '13pt',
+        'lead_pt': '20.5pt',
+        'title_pt': '21pt',
+        'title_lead': '27pt',
+        'sec_pt': '14.5pt',
+        'sec_lead': '19pt',
+        'head_pt': '13.5pt',
+        'head_lead': '19pt',
+        'margin_lr': '19mm',
+        'margin_tb': '19mm',
+        'box_pad': '3.8mm',
+        'sec_space': '4.5mm',
+        'item_gap': '3.8mm',
     },
     'compact': {
-        'pt': '9.5pt',
-        'margin_lr': '14mm',
-        'margin_tb': '14.5mm',
-        'linespread': '1.14',
-        'box_pad': '2.2mm',
-        'sec_space': '2.0mm',
-        'item_gap': '1.8mm',
-        'col_sep': '5mm',
+        'body_pt': '12pt',
+        'lead_pt': '18.5pt',
+        'title_pt': '19.5pt',
+        'title_lead': '25pt',
+        'sec_pt': '13.5pt',
+        'sec_lead': '17.5pt',
+        'head_pt': '12.5pt',
+        'head_lead': '17.5pt',
+        'margin_lr': '17mm',
+        'margin_tb': '17mm',
+        'box_pad': '3.2mm',
+        'sec_space': '3.5mm',
+        'item_gap': '3.0mm',
     },
     'tight': {
-        'pt': '9pt',
-        'margin_lr': '12.5mm',
-        'margin_tb': '13mm',
-        'linespread': '1.08',
-        'box_pad': '1.8mm',
-        'sec_space': '1.5mm',
-        'item_gap': '1.4mm',
-        'col_sep': '4.5mm',
+        'body_pt': '11pt',
+        'lead_pt': '17pt',
+        'title_pt': '18pt',
+        'title_lead': '23pt',
+        'sec_pt': '12.5pt',
+        'sec_lead': '16.5pt',
+        'head_pt': '11.5pt',
+        'head_lead': '16pt',
+        'margin_lr': '15mm',
+        'margin_tb': '15.5mm',
+        'box_pad': '2.6mm',
+        'sec_space': '2.8mm',
+        'item_gap': '2.4mm',
     },
 }
 
@@ -87,30 +107,36 @@ def _paragraphs(value: object) -> str:
     blocks = [part.strip() for part in re.split(r'\n\s*\n', raw) if part.strip()]
     if not blocks:
         return ''
-    return r'\par\vspace{0.35em}'.join(_escape(b) for b in blocks)
+    return r'\par\vspace{0.5em}'.join(_escape(b) for b in blocks)
 
 
-def _article_blocks(items: list[dict], *, item_gap: str) -> str:
+def _article_blocks(items: list[dict], *, cfg: dict) -> str:
     chunks = []
+    half_gap = cfg['item_gap']
     for idx, item in enumerate(items):
         tag = _escape(item.get('tag') or '前沿')
         headline = _escape(item.get('headline') or '')
         source = _escape(item.get('source') or '')
         body = _paragraphs(item.get('body') or '')
-        meta = f'{{\\sffamily\\scriptsize\\color{{accent}}\\textbf{{[{tag}]}}}}'
-        src = f' {{\\sffamily\\scriptsize\\color{{inklight}}· {source}}}' if source else ''
+        meta = f'{{\\sffamily\\footnotesize\\color{{accent}}\\textbf{{[{tag}]}}}}'
+        src = f' {{\\sffamily\\footnotesize\\color{{inklight}}· {source}}}' if source else ''
+        divider = (
+            f'\n\\par\\vspace{{{half_gap}}}{{\\color{{rulegray}}\\hrule height 0.35pt}}\\par\\vspace{{{half_gap}}}'
+            if idx < len(items) - 1 else ''
+        )
         chunks.append(
             r'\begin{samepage}'
-            + f'\\noindent {meta} {{\\sffamily\\bfseries\\color{{ink}} {headline}}}{src}\\par\\vspace{{0.25em}}\n'
+            + f'\\noindent {meta}{src}\\par\\vspace{{0.2em}}\n'
+            + f'{{\\fontsize{{{cfg["head_pt"]}}}{{{cfg["head_lead"]}}}\\selectfont\\sffamily\\bfseries\\color{{ink}} {headline}}}\\par\\vspace{{0.35em}}\n'
             + f'{{\\color{{ink}} {body}}}\\par'
             + r'\end{samepage}'
-            + (f'\\vspace{{{item_gap}}}' if idx < len(items) - 1 else '')
+            + divider
         )
     return '\n'.join(chunks)
 
 
 def make_tex(report: dict, outdir: Path, *, density: str = 'normal') -> Path:
-    """Write a self-contained A4 XeLaTeX source for one Hakimi Daily Report."""
+    """Write a self-contained A4 XeLaTeX source optimized for mobile vertical reading."""
     if density not in _PROFILES:
         raise ValueError(f'unknown density profile: {density}')
     cfg = _PROFILES[density]
@@ -151,7 +177,7 @@ def make_tex(report: dict, outdir: Path, *, density: str = 'normal') -> Path:
             q_head = _escape(item.get('headline') or '')
             q_src = _escape(item.get('source') or '')
             q_note = _escape(item.get('note') or '')
-            src_part = f' {{\\scriptsize\\color{{inklight}}({q_src})}}' if q_src else ''
+            src_part = f' {{\\footnotesize\\color{{inklight}}({q_src})}}' if q_src else ''
             quick_lines.append(f'\\item \\textbf{{{q_head}}}{src_part}：{q_note}')
         else:
             quick_lines.append(f'\\item {_escape(item)}')
@@ -159,10 +185,10 @@ def make_tex(report: dict, outdir: Path, *, density: str = 'normal') -> Path:
     closing = _paragraphs(report.get('closing_note') or '')
 
     preamble = (
-        f"\\documentclass[{cfg['pt']},a4paper]{{article}}\n"
+        "\\documentclass[12pt,a4paper]{article}\n"
         f"\\usepackage[a4paper,left={cfg['margin_lr']},right={cfg['margin_lr']},"
-        f"top={cfg['margin_tb']},bottom={cfg['margin_tb']},headheight=14pt,headsep=5mm,footskip=8mm]{{geometry}}\n"
-        r'''\usepackage{fontspec,xeCJK,xcolor,fancyhdr,lastpage,multicol,enumitem,hyperref}
+        f"top={cfg['margin_tb']},bottom={cfg['margin_tb']},headheight=15pt,headsep=5.5mm,footskip=8.5mm]{{geometry}}\n"
+        r'''\usepackage{fontspec,xeCJK,xcolor,fancyhdr,lastpage,enumitem,hyperref}
 \usepackage[most]{tcolorbox}
 \setmainfont{Noto Serif CJK SC}
 \setsansfont{Noto Sans CJK SC}
@@ -180,83 +206,80 @@ def make_tex(report: dict, outdir: Path, *, density: str = 'normal') -> Path:
 \hypersetup{unicode,hidelinks,pdfcreator={XeLaTeX},pdftitle={''' + title + r'''}}
 \setlength{\parindent}{0pt}
 \setlength{\parskip}{0pt}
-'''
-        f"\\linespread{{{cfg['linespread']}}}\n"
-        f"\\setlength{{\\columnsep}}{{{cfg['col_sep']}}}\n"
-        r'''\widowpenalty=10000 \clubpenalty=10000 \displaywidowpenalty=10000
+\widowpenalty=10000 \clubpenalty=10000 \displaywidowpenalty=10000
 \emergencystretch=2em
 \pagestyle{fancy}
 \fancyhf{}
-\fancyhead[L]{\sffamily\footnotesize\color{inklight} HAKIMI DAILY · 哈基米日报}
-\fancyhead[R]{\sffamily\footnotesize\color{inklight} ''' + f'{day} · 第 {issue} 期' + r'''}
-\fancyfoot[L]{\sffamily\footnotesize\color{inklight} AI \& TECH EDITION · 科技与人工智能专栏（非时政）}
-\fancyfoot[R]{\sffamily\footnotesize\color{inklight} 第 \thepage{} 页 / 共 \pageref{LastPage} 页}
+\fancyhead[L]{\sffamily\small\color{inklight} HAKIMI DAILY · 哈基米日报}
+\fancyhead[R]{\sffamily\small\color{inklight} ''' + f'{day} · 第 {issue} 期' + r'''}
+\fancyfoot[L]{\sffamily\small\color{inklight} AI \& TECH EDITION · 科技与人工智能专栏（非时政）}
+\fancyfoot[R]{\sffamily\small\color{inklight} 第 \thepage{} 页 / 共 \pageref{LastPage} 页}
 \renewcommand{\headrulewidth}{0.4pt}
 \renewcommand{\headrule}{\hbox to\headwidth{\color{rulegray}\leaders\hrule height \headrulewidth\hfill}}
 \renewcommand{\footrulewidth}{0.4pt}
 \renewcommand{\footrule}{\hbox to\headwidth{\color{rulegray}\leaders\hrule height \footrulewidth\hfill}}
 \IfFontExistsTF{Symbola}{\newfontfamily\emojifont{Symbola}}{\IfFontExistsTF{Noto Sans Symbols 2}{\newfontfamily\emojifont{Noto Sans Symbols 2}}{\newfontfamily\emojifont{Noto Sans CJK SC}}}
 \newcommand{\emoji}[1]{{\emojifont\iffontchar\font "#1 \char"#1\else\sffamily\footnotesize [图]\fi}}
-\newcommand{\secbar}[1]{\par\vspace{''' + cfg['sec_space'] + r'''}{\sffamily\bfseries\large\color{accent} #1}\par\vspace{0.18em}{\color{accentborder}\hrule height 0.8pt}\par\vspace{0.45em}}
-\begin{document}
-\thispagestyle{fancy}
-\begin{tcolorbox}[colback=accentsoft,colframe=accentborder,boxrule=0.8pt,arc=2mm,left=''' + cfg['box_pad'] + r''',right=''' + cfg['box_pad'] + r''',top=''' + cfg['box_pad'] + r''',bottom=''' + cfg['box_pad'] + r''']
-{\sffamily\scriptsize\color{accent}\textbf{HAKIMI DAILY · AI \& TECH REPORT} \hfill ''' + f'{day} · 第 {issue} 期 · America/New\\_York' + r'''}\par\vspace{0.3em}
-{\sffamily\bfseries\LARGE\color{ink} ''' + title + r'''}\par\vspace{0.25em}
-{\sffamily\normalsize\color{inklight} ''' + subtitle + r'''}\par\vspace{0.45em}
-{\color{accentborder}\hrule height 0.5pt}\par\vspace{0.4em}
-{\small\color{ink} ''' + editors_note + r'''}
-\end{tcolorbox}
 '''
+        f"\\newcommand{{\\secbar}}[1]{{\\par\\vspace{{{cfg['sec_space']}}}{{\\fontsize{{{cfg['sec_pt']}}}{{{cfg['sec_lead']}}}\\selectfont\\sffamily\\bfseries\\color{{accent}} #1}}\\par\\vspace{{0.25em}}{{\\color{{accentborder}}\\hrule height 0.9pt}}\\par\\vspace{{0.55em}}}}\n"
+        r'\begin{document}' + '\n'
+        f"\\fontsize{{{cfg['body_pt']}}}{{{cfg['lead_pt']}}}\\selectfont\n"
+        r'\thispagestyle{fancy}' + '\n'
+        r'\begin{tcolorbox}[colback=accentsoft,colframe=accentborder,boxrule=0.8pt,arc=2.5mm,'
+        f"left={cfg['box_pad']},right={cfg['box_pad']},top={cfg['box_pad']},bottom={cfg['box_pad']}]\n"
+        f"{{\\sffamily\\footnotesize\\color{{accent}}\\textbf{{HAKIMI DAILY · AI \\& TECH REPORT}} \\hfill {day} · 第 {issue} 期 · America/New\\_York}}\\par\\vspace{{0.35em}}\n"
+        f"{{\\fontsize{{{cfg['title_pt']}}}{{{cfg['title_lead']}}}\\selectfont\\sffamily\\bfseries\\color{{ink}} {title}}}\\par\\vspace{{0.3em}}\n"
+        f"{{\\sffamily\\color{{inklight}} {subtitle}}}\\par\\vspace{{0.5em}}\n"
+        r'{\color{accentborder}\hrule height 0.5pt}\par\vspace{0.45em}' + '\n'
+        f"{{\\color{{ink}} {editors_note}}}\n"
+        r'\end{tcolorbox}' + '\n'
     )
 
     lead_block = (
         r'\secbar{今日头版 · LEAD STORY}' + '\n'
-        r'\begin{tcolorbox}[breakable,colback=paperpanel,colframe=rulegray,boxrule=0.7pt,arc=1.5mm,'
+        r'\begin{tcolorbox}[breakable,colback=paperpanel,colframe=rulegray,boxrule=0.7pt,arc=2mm,'
         f"left={cfg['box_pad']},right={cfg['box_pad']},top={cfg['box_pad']},bottom={cfg['box_pad']}]\n"
-        f"{{\\sffamily\\scriptsize\\color{{accent}}\\textbf{{[{lead_cat}]}}}} {{\\sffamily\\scriptsize\\color{{inklight}}来源：{lead_src}}}\\par\\vspace{{0.25em}}\n"
-        f"{{\\sffamily\\bfseries\\large\\color{{ink}} {lead_head}}}\\par\\vspace{{0.4em}}\n"
-        f"{lead_body}\\par\\vspace{{0.45em}}\n"
-        r'{\color{accentborder}\hrule height 0.4pt}\par\vspace{0.35em}' + '\n'
-        f"{{\\sffamily\\small\\color{{accent}}\\textbf{{哈基米锐评：}}}}{lead_takeaway}\n"
+        f"{{\\sffamily\\footnotesize\\color{{accent}}\\textbf{{[{lead_cat}]}}}} {{\\sffamily\\footnotesize\\color{{inklight}}来源：{lead_src}}}\\par\\vspace{{0.25em}}\n"
+        f"{{\\fontsize{{{cfg['head_pt']}}}{{{cfg['head_lead']}}}\\selectfont\\sffamily\\bfseries\\color{{ink}} {lead_head}}}\\par\\vspace{{0.45em}}\n"
+        f"{lead_body}\\par\\vspace{{0.55em}}\n"
+        r'{\color{accentborder}\hrule height 0.45pt}\par\vspace{0.4em}' + '\n'
+        f"{{\\sffamily\\color{{accent}}\\textbf{{哈基米锐评：}}}}{lead_takeaway}\n"
         r'\end{tcolorbox}' + '\n'
     )
 
     ai_block = (
         r'\secbar{AI 前沿 · AI FRONTIERS}' + '\n'
-        + _article_blocks(ai_items, item_gap=cfg['item_gap']) + '\n'
+        + _article_blocks(ai_items, cfg=cfg) + '\n'
     )
 
     tech_block = (
         r'\secbar{科技雷达 · TECH RADAR}' + '\n'
-        + _article_blocks(tech_items, item_gap=cfg['item_gap']) + '\n'
+        + _article_blocks(tech_items, cfg=cfg) + '\n'
     )
 
     paper_block = (
         r'\secbar{论文速读 · PAPER SPOTLIGHT}' + '\n'
-        r'\begin{tcolorbox}[breakable,colback=accentsoft,colframe=accent,leftrule=2.2pt,rightrule=0.5pt,toprule=0.5pt,bottomrule=0.5pt,arc=1.5mm,'
+        r'\begin{tcolorbox}[breakable,colback=accentsoft,colframe=accent,leftrule=2.5pt,rightrule=0.5pt,toprule=0.5pt,bottomrule=0.5pt,arc=2mm,'
         f"left={cfg['box_pad']},right={cfg['box_pad']},top={cfg['box_pad']},bottom={cfg['box_pad']}]\n"
-        f"{{\\sffamily\\bfseries\\color{{ink}} {paper_title}}} {{\\sffamily\\scriptsize\\color{{inklight}}· {paper_src}}}\\par\\vspace{{0.35em}}\n"
-        f"\\textbf{{研究问题：}}{paper_prob}\\par\\vspace{{0.25em}}\n"
-        f"\\textbf{{核心方法：}}{paper_method}\\par\\vspace{{0.25em}}\n"
+        f"{{\\fontsize{{{cfg['head_pt']}}}{{{cfg['head_lead']}}}\\selectfont\\sffamily\\bfseries\\color{{ink}} {paper_title}}} {{\\sffamily\\footnotesize\\color{{inklight}}· {paper_src}}}\\par\\vspace{{0.45em}}\n"
+        f"\\textbf{{研究问题：}}{paper_prob}\\par\\vspace{{0.35em}}\n"
+        f"\\textbf{{核心方法：}}{paper_method}\\par\\vspace{{0.35em}}\n"
         f"\\textbf{{关注价值：}}{paper_val}\n"
         r'\end{tcolorbox}' + '\n'
     )
 
     quick_block = (
         r'\secbar{极速资讯 · QUICK BYTES}' + '\n'
-        r'\begin{multicols}{2}' + '\n'
-        r'\begin{itemize}[leftmargin=1.1em,itemsep=0.3em,parsep=0pt,topsep=0pt]' + '\n'
+        r'\begin{itemize}[leftmargin=1.2em,itemsep=0.55em,parsep=0pt,topsep=0.2em]' + '\n'
         + '\n'.join(quick_lines) + '\n'
         r'\end{itemize}' + '\n'
-        r'\end{multicols}' + '\n'
     )
 
     closing_block = (
         f"\\vspace{{{cfg['sec_space']}}}"
-        r'\begin{tcolorbox}[colback=paperpanel,colframe=rulegray,boxrule=0.6pt,arc=1.5mm,'
+        r'\begin{tcolorbox}[colback=paperpanel,colframe=rulegray,boxrule=0.6pt,arc=2mm,'
         f"left={cfg['box_pad']},right={cfg['box_pad']},top={cfg['box_pad']},bottom={cfg['box_pad']}]\n"
-        f"{{\\sffamily\\small\\color{{accent}}\\textbf{{猫猫编者记：}}}}{{\\small\\color{{ink}} {closing}}}\n"
+        f"{{\\sffamily\\color{{accent}}\\textbf{{猫猫编者记：}}}}{{\\color{{ink}} {closing}}}\n"
         r'\end{tcolorbox}' + '\n'
         r'\end{document}' + '\n'
     )

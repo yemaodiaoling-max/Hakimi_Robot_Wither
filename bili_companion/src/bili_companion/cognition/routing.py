@@ -5,6 +5,7 @@ models or price resolvers. Unknown primary charges remain reserved on fallback.
 """
 import hmac
 import json
+import logging
 import math
 import random
 import time
@@ -23,29 +24,37 @@ from .video_duty import VideoDuty
 
 PRIMARY = 'gemini-4-hydrogen-high'
 
-TEXT_MODELS = {'fast': 'claude-haiku-5-5', 'reasoning': 'claude-sonnet-5-5'}
+TEXT_MODELS = {'fast': 'claude-haiku-5-5', 'reasoning': 'gpt-6.2-sol'}
 FAST_PURPOSES = {'video-selection', 'comment-reply', 'live-decision',
                  'video-child-expression', 'live-child-expression'}
 VIDEO_PROFILES = {'video-selection': 'video_selection_profile', 'video-observe': 'video_hydrogen_profile'}
 NATIVE_VIDEO_ROUTE = 'video-native-observe'
+QQ_MEDIA_ROUTES = (
+    ('qq-video-hydrogen', 'video_hydrogen_profile', HYDROGEN, INTERLEAVED_SPEECH, 'video-line'),
+    ('qq-video-sol', 'qq_video_sol_profile', 'gpt-6.2-sol', 'frames_transcript', 'video-line'),
+    ('qq-claude-sol', 'claude_video_profile', 'gpt-6.2-sol', 'frames_transcript', 'claude-line'),
+)
+QQ_MEDIA_ORDER = (*[route[0] for route in QQ_MEDIA_ROUTES], NATIVE_VIDEO_ROUTE)
 OBSERVATION_PURPOSES = {'video-observe', 'live-observe'}
 LIVE_RELAY_SHARE = 0.3
 LIVE_RELAY_MAX_SHARE = 0.45
 
 
 class HydrogenRouteEngine(CognitionEngine):
-    def __init__(self, *args, fallback=None, text_engine=None, claude_video_engine=None, flash_config=None,
+    def __init__(self, *args, fallback=None, text_engine=None, fast_text_engine=None, claude_video_engine=None, flash_config=None,
                  flash_spend=None, video_routes=None, legacy_engine=None, live_relay_engine=None,
-                 live_relay_share=LIVE_RELAY_SHARE, live_relay_random=random.random, **kwargs):
+                 live_relay_share=LIVE_RELAY_SHARE, live_relay_random=random.random, observation_order=(), **kwargs):
         super().__init__(*args, **kwargs)
         self.fallback = fallback
         self.text_engine = text_engine
+        self.fast_text_engine = fast_text_engine
         self.claude_video_engine = claude_video_engine
         self.live_relay_engine = live_relay_engine
         # Sol stays the more frequent live observer: the Hydrogen share is kept below one half.
         self.live_relay_share = min(max(float(live_relay_share), 0.0), LIVE_RELAY_MAX_SHARE)
         self.live_relay_random = live_relay_random
         self.video_routes = video_routes or {}
+        self.observation_order = observation_order
         self.call_deadline = None
         self.legacy_engine = legacy_engine
         self.media_only = 'terra' in self.observer_model.lower()
@@ -67,7 +76,7 @@ class HydrogenRouteEngine(CognitionEngine):
 
     def _dispatch(self, payload, model, response_validator, flash_validator, **kwargs):
         purpose = kwargs.get('purpose')
-        if purpose in self.video_routes or (purpose == 'video-observe' and NATIVE_VIDEO_ROUTE in self.video_routes):
+        if purpose in self.video_routes or (purpose == 'video-observe' and (self.observation_order or NATIVE_VIDEO_ROUTE in self.video_routes)):
             media = _has_media(payload)
             if purpose == 'video-observe' and not media:
                 raise CognitionUnavailable('video_observation_media_required')
@@ -83,6 +92,8 @@ class HydrogenRouteEngine(CognitionEngine):
     def _video_route_keys(self, purpose):
         if purpose != 'video-observe':
             return (purpose,)
+        if self.observation_order:
+            return self.observation_order
         relay = self.video_routes.get(purpose)
         if relay and hydrogen_relay_video(relay[0].observer_model, getattr(relay[0].client, 'media_mode', None)):
             return purpose, NATIVE_VIDEO_ROUTE
@@ -103,29 +114,33 @@ class HydrogenRouteEngine(CognitionEngine):
         """Bound successive attempts in a per-request QQ worker."""
         self.call_deadline = time.monotonic() + seconds
 
-    def _apply_call_timeout(self, engine):
+    def _apply_call_timeout(self, engine, later_routes=0):
         if self.call_deadline is not None:
             remaining = self.call_deadline - time.monotonic()
             if remaining < 1:
                 raise TimeoutError('viewing_deadline')
             if hasattr(engine.client, 'timeout'):
-                engine.client.timeout = min(90, remaining)
+                reserve = min(remaining / 2, 12 * later_routes)
+                engine.client.timeout = max(1, min(90, remaining - reserve))
 
     def _call_video_route(self, payload, validator, **kwargs):
         purpose = kwargs['purpose']
         prior = ()
-        for key in self._video_route_keys(purpose):
-            if key not in self.video_routes:
-                continue
+        ordered = [key for key in self._video_route_keys(purpose) if key in self.video_routes]
+        strict = purpose == 'video-observe' and bool(self.observation_order)
+        last_failure = None
+        for index, key in enumerate(ordered):
             adjusted = _native_video_payload(payload) if key == NATIVE_VIDEO_ROUTE else payload
             try:
-                result = self._attempt_video_route(key, adjusted, validator, **kwargs)
+                later_routes = len(ordered) - index - 1 if strict else 0
+                result = self._attempt_video_route(key, adjusted, validator, later_routes=later_routes, **kwargs)
             except CognitionUnavailable as error:
                 if error.code == 'stale_child_epoch':
                     if prior:
                         error.request_ids = prior + tuple(getattr(error, 'request_ids', ()))
                     raise
                 prior += tuple(getattr(error, 'request_ids', ()))
+                last_failure = error
             except Exception as error:
                 if prior:
                     error.request_ids = prior + tuple(getattr(error, 'request_ids', ()))
@@ -134,6 +149,10 @@ class HydrogenRouteEngine(CognitionEngine):
                 if result is not None:
                     self._record_prior(result[1], prior)
                     return result
+        if strict:
+            failure = last_failure or CognitionUnavailable('qq_video_routes_unavailable')
+            failure.request_ids = prior
+            raise failure
         try:
             response, identity, counts = self._call_legacy(payload, response_validator=validator, **kwargs)
         except Exception as error:
@@ -143,7 +162,7 @@ class HydrogenRouteEngine(CognitionEngine):
         self._record_prior(identity, prior)
         return response, identity, counts
 
-    def _attempt_video_route(self, key, payload, validator, **kwargs):
+    def _attempt_video_route(self, key, payload, validator, *, later_routes=0, **kwargs):
         engine, duty = self.video_routes[key]
         ticket = duty.admit(self.clock())
         if ticket is None:
@@ -152,7 +171,7 @@ class HydrogenRouteEngine(CognitionEngine):
             payload.get('generationConfig', {}), maxOutputTokens=engine.max_output))
         model = engine.observer_model
         try:
-            self._apply_call_timeout(engine)
+            self._apply_call_timeout(engine, later_routes)
             response, identity, counts = engine._call(model, adjusted, **kwargs)
             if key == NATIVE_VIDEO_ROUTE:
                 # The fixed Gateway URL already pins the requested model.
@@ -243,10 +262,9 @@ class HydrogenRouteEngine(CognitionEngine):
         primary_engine = self
         error_prefix = 'hydrogen_primary'
         if text:
-            primary_model = (self.text_engine.decider_model if purpose in FAST_PURPOSES
-                             else self.text_engine.observer_model)
-            primary_call = self.text_engine._call
-            primary_engine = self.text_engine
+            primary_engine = (self.fast_text_engine or self.text_engine) if purpose in FAST_PURPOSES else self.text_engine
+            primary_model = primary_engine.decider_model if purpose in FAST_PURPOSES else primary_engine.observer_model
+            primary_call = primary_engine._call
             error_prefix = 'claude_primary'
         elif has_media and purpose in OBSERVATION_PURPOSES and self.claude_video_engine is not None:
             primary_engine = self.claude_video_engine
@@ -462,13 +480,47 @@ def _build_video_routes(config, ledger, memory, options):
         routes[purpose] = engine, VideoDuty(engine.spend_ledger.database, purpose, path)
     model = config.get('video_native_vertex_model')
     if model is not None:
-        if model != NATIVE_VIDEO_MODEL:
-            raise CognitionUnavailable('video_native_model_unverified')
-        engine = CognitionEngine(GatewayClient.for_hydrogen(config), ledger, memory,
-            observer_model=model, decider_model=model, price_resolver=prices, call_provider='vertex',
-            **dict(options, max_output_tokens=4096, request_usd_limit='.04'))
+        engine = _native_video_engine(config, ledger, memory, options)
         routes[NATIVE_VIDEO_ROUTE] = engine, VideoDuty(engine.spend_ledger.database, NATIVE_VIDEO_ROUTE, model)
     return routes
+
+
+def _native_video_engine(config, ledger, memory, options):
+    model = config.get('video_native_vertex_model')
+    if model != NATIVE_VIDEO_MODEL:
+        raise CognitionUnavailable('video_native_model_unverified')
+    return CognitionEngine(GatewayClient.for_hydrogen(config), ledger, memory,
+        observer_model=model, decider_model=model, price_resolver=prices, call_provider='vertex',
+        **dict(options, max_output_tokens=4096, request_usd_limit='.04'))
+
+
+def build_qq_observer(config, ledger, memory, *, persona_loader, bridge_store):
+    from .video_budget import video_budget
+
+    spend = video_budget(config, lane='qq_video')
+    options = dict(audit_costs=False, spend_ledger=spend, single_pass=True)
+    routes = {}
+    for key, field, model, mode, channel in QQ_MEDIA_ROUTES:
+        try:
+            profile = load_profile(config[field])
+            if profile.observer_model != model or profile.raw['media_mode'] != mode:
+                raise CognitionUnavailable('qq_video_profile_mismatch')
+            engine = _video_engine(profile, ledger, memory, options)
+        except (KeyError, ValueError, OSError, CognitionUnavailable) as exc:
+            logging.getLogger(__name__).warning('QQ video route %s unavailable: %s', key, getattr(exc, 'code', type(exc).__name__))
+            continue
+        engine.call_provider = channel
+        routes[key] = engine, VideoDuty(ledger.database, key, config[field])
+    try:
+        native = _native_video_engine(config, ledger, memory, options)
+    except (KeyError, ValueError, OSError, CognitionUnavailable) as exc:
+        logging.getLogger(__name__).warning('QQ Vertex video unavailable: %s', getattr(exc, 'code', type(exc).__name__))
+    else:
+        routes[NATIVE_VIDEO_ROUTE] = native, VideoDuty(ledger.database, 'qq-native-observe', NATIVE_VIDEO_MODEL)
+    client = next((engine.client for engine, _ in routes.values()), None)
+    return HydrogenRouteEngine(client, ledger, memory, observer_model=HYDROGEN, decider_model=HYDROGEN,
+        video_routes=routes, observation_order=QQ_MEDIA_ORDER, max_output_tokens=4096,
+        persona_loader=persona_loader, bridge_store=bridge_store, **options)
 
 
 def build_video_overlay(config, legacy_engine):
@@ -508,13 +560,13 @@ def build_route(config, ledger, memory, *, persona_loader=None, bridge_store=Non
         raise CognitionUnavailable('hydrogen_single_pass_required')
     text_settings = None
     if 'text_provider_profile' in config or 'text_models' in profile.raw:
-        from .companion_text import claude_sonnet_effort, rates_for, text_profile
+        from .companion_text import claude_line_models, rates_for, text_profile
         text_settings = text_profile(config)
         if text_settings is None:
             text_settings = profile.raw
-        models = text_settings.get('text_models')
-        haiku_for_both = config.get('text_provider_profile') and models == dict.fromkeys(TEXT_MODELS, TEXT_MODELS['fast'])
-        if models != TEXT_MODELS and not haiku_for_both:
+        models = claude_line_models(text_settings.get('text_models') or {})
+        text_settings = dict(text_settings, text_models=models)
+        if set(models) != set(TEXT_MODELS) or not set(models.values()) <= set(TEXT_MODELS.values()):
             raise CognitionUnavailable('claude_text_models_invalid')
     use_video_profiles = has_video_profiles(config)
     client = _profile_client(profile, require_usage=audit_costs or replacement or scoped)
@@ -528,25 +580,27 @@ def build_route(config, ledger, memory, *, persona_loader=None, bridge_store=Non
         # Keep QQ turn ownership separate from the monetary ledger.
         from .video_budget import video_budget
         paid = dict(common, spend_ledger=video_budget(config, lane='qq_video'))
-    text_engine = None
+    text_engine = fast_text_engine = None
     if text_settings is not None:
         settings = text_settings['text_models']
         panel_cost = text_settings.get('usage_panel_actual_cost', False)
         standalone_text_profile = bool(config.get('text_provider_profile'))
-        text_client = OpenAICompatibleClient(
-            text_settings.get('base_url', profile.base_url),
-            api_key_file=text_settings.get('api_key_file', profile.api_key_file),
-            input_token_upper_bound=text_settings.get('input_token_upper_bound', profile.raw['input_token_upper_bound']),
-            media_mode='frames_transcript', output_limit_parameter='max_tokens',
-            wire_protocol=text_settings['wire_protocol'] if standalone_text_profile else 'openai',
-            reasoning_effort=claude_sonnet_effort(text_settings, settings['reasoning']) if standalone_text_profile else None,
-            reasoning_effort_model=settings['reasoning'],
-            usage_panel_actual_cost=panel_cost, payload_token_envelope=True)
-        text_engine = CognitionEngine(text_client, ledger, memory,
-            observer_model=settings['reasoning'], decider_model=settings['fast'],
-            price_resolver=lambda model, now: rates_for(model),
-            call_provider=urlsplit(text_settings.get('base_url', profile.base_url)).hostname,
-            **dict(paid, request_usd_limit='.20' if panel_cost else common['request_usd_limit']))
+        def text_model_engine(model):
+            sol = model == 'gpt-6.2-sol'
+            text_client = OpenAICompatibleClient(
+                text_settings.get('base_url', profile.base_url),
+                api_key_file=text_settings.get('api_key_file', profile.api_key_file),
+                input_token_upper_bound=text_settings.get('input_token_upper_bound', profile.raw['input_token_upper_bound']),
+                media_mode='frames_transcript', output_limit_parameter='max_tokens',
+                wire_protocol='openai' if sol or not standalone_text_profile else 'anthropic',
+                reasoning_effort='low' if sol else None,
+                usage_panel_actual_cost=panel_cost, payload_token_envelope=True)
+            return CognitionEngine(text_client, ledger, memory, observer_model=model, decider_model=model,
+                price_resolver=lambda name, now: rates_for(name),
+                call_provider=urlsplit(text_settings.get('base_url', profile.base_url)).hostname,
+                **dict(paid, request_usd_limit='.20' if panel_cost else common['request_usd_limit']))
+        text_engine = text_model_engine(settings['reasoning'])
+        fast_text_engine = text_engine if settings['fast'] == settings['reasoning'] else text_model_engine(settings['fast'])
     video_routes = _build_video_routes(config, ledger, memory, paid)
     claude_video = claude_video_profile(config, text_settings, profile)
     claude_video_engine = _video_engine(claude_video, ledger, memory, paid) if claude_video else None
@@ -564,8 +618,8 @@ def build_route(config, ledger, memory, *, persona_loader=None, bridge_store=Non
     return HydrogenRouteEngine(client, ledger, memory, observer_model=primary,
         live_relay_engine=live_relay_engine,
         live_relay_share=config.get('live_relay_hydrogen_share', LIVE_RELAY_SHARE),
-        decider_model=text_engine.decider_model if text_engine is not None else primary,
-        price_resolver=profile.prices, fallback=fallback, text_engine=text_engine,
+        decider_model=fast_text_engine.decider_model if fast_text_engine is not None else primary,
+        price_resolver=profile.prices, fallback=fallback, text_engine=text_engine, fast_text_engine=fast_text_engine,
         claude_video_engine=claude_video_engine,
         call_provider=urlsplit(profile.base_url).hostname,
         video_routes=video_routes,

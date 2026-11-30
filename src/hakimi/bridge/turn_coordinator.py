@@ -983,6 +983,26 @@ class TurnCoordinator:
             self._save(state)
             return self._claim_result(state)
 
+    def allow_vertex_reply_wait(self, token):
+        """Widen an active Vertex reply once, preserving expiry and fallback time."""
+        from hakimi.models.vertex_model import QQ_REPLY_WAIT_FACTOR
+        with self._locked():
+            state = self._load_ready()
+            if not self._matches(state, token, 'gemini'):
+                return False
+            if state.get('vertex_reply_wait') or state.get('carbon_wait_until'):
+                return True
+            now = self.clock()
+            policy = state['primary_policy']
+            policy['idle_seconds'] *= QQ_REPLY_WAIT_FACTOR
+            limit = min(state['claimed_at'] + policy['hard_seconds'] * QQ_REPLY_WAIT_FACTOR,
+                        state['expires_at'] - self.fallback_timeout_seconds)
+            state['deadline'] = max(state['deadline'], limit)
+            state['primary_idle_deadline'] = min(state['deadline'], now + policy['idle_seconds'])
+            state['vertex_reply_wait'] = QQ_REPLY_WAIT_FACTOR
+            self._save(state)
+            return True
+
     def claim_fallback(self, *, private_only=False):
         hint = self._poll_hint()
         if private_only and not user_reply_quota.is_private_session((hint.get('payload') or {}).get('session_key')):
@@ -1013,6 +1033,7 @@ class TurnCoordinator:
                         if current["status"] == "queued":
                             self._refresh_queued_grace(current, policy)
                         else:
+                            policy['idle_seconds'] *= current.get('vertex_reply_wait', 1)
                             current["primary_idle_deadline"] = min(current.get("primary_last_progress_at",current["claimed_at"])+policy["idle_seconds"],current["deadline"])
                         current["primary_policy"] = policy
                         current.pop("takeover_suspected_at",None)

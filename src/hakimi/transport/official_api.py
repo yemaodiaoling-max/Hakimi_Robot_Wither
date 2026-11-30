@@ -52,7 +52,8 @@ class OfficialAPI:
         request = urllib.request.Request(API_ROOT + path, method=method, headers=headers,
             data=json.dumps(data).encode() if data is not None else None)
         try:
-            with self.opener.open(request, timeout=9) as response:
+            timeout = 45 if method == "POST" and path.endswith("/files") else 9
+            with self.opener.open(request, timeout=timeout) as response:
                 body = response.read(1024 * 1024 + 1)
                 status = response.status
         except urllib.error.HTTPError as exc:

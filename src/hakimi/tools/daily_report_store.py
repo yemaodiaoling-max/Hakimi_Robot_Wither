@@ -280,7 +280,7 @@ def _ensure_pdf(base, row: dict) -> Path:
     return pdf_path
 
 
-def render_page_images(base, row: dict, *, dpi: int = 150) -> list[Path]:
+def render_page_images(base, row: dict, *, dpi: int = 130) -> list[Path]:
     """Render each A4 page of the daily report PDF into cached JPEG images."""
     from PIL import Image
     import pymupdf
@@ -307,7 +307,7 @@ def render_page_images(base, row: dict, *, dpi: int = 150) -> list[Path]:
             pix = page.get_pixmap(dpi=dpi, alpha=False)
             tmp = pages_dir / f'.page-{idx:02d}.jpg.tmp'
             with Image.frombytes('RGB', (pix.width, pix.height), pix.samples) as img:
-                img.save(tmp, format='JPEG', quality=88, optimize=True)
+                img.save(tmp, format='JPEG', quality=82, optimize=True)
             os.replace(tmp, dest)
             rendered.append(dest)
     keep = {p.name for p in rendered}

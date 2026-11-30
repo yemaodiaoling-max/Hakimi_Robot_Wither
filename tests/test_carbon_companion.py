@@ -23,6 +23,23 @@ class CarbonCompanionTests(unittest.TestCase):
                 VertexSession([],Path('.'),env)._request({'contents':[]},remaining)
             self.assertEqual(opener.open.call_args.kwargs['timeout'],expected)
 
+    def test_qq_reply_wait_extends_only_vertex_requests(self):
+        from unittest.mock import patch, MagicMock
+        from hakimi.models.vertex_session import VertexSession
+        env={'AGY_LLM_GATEWAY_URL':'https://127.0.0.1:18765','AGY_LLM_GATEWAY_MODELS':'gemini-4-hydrogen',
+             'AGY_LLM_GATEWAY_CA_CERT':'test-cert','AGY_LLM_GATEWAY_API_KEY':'test-only'}
+        for reply, remaining, expected in [(True, 420, 72), (True, 20, 20), (False, 420, 48)]:
+            session=VertexSession([],Path('.'),env)
+            session._qq_vertex_reply=reply
+            response=MagicMock();response.__enter__.return_value=response
+            response.__iter__.return_value=iter([b'data: {"candidates":[{"finishReason":"STOP","content":{"parts":[]}}]}\n',b'\n'])
+            response.headers={}
+            opener=MagicMock();opener.open.return_value=response
+            with patch('hakimi.models.vertex_session.ssl.create_default_context'),patch('hakimi.models.vertex_session.build_opener',return_value=opener):
+                session._request({'contents':[]},remaining)
+            self.assertEqual(opener.open.call_args.kwargs['timeout'],expected)
+            self.assertEqual(dict(opener.open.call_args.args[0].header_items()).get('X-hakimi-qq-reply'), '1' if reply else None)
+
     def test_only_explicit_dual_companion_changes_and_internal_reviews_stay_argon(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as directory:
             path=Path(directory)/'task_routing.json'

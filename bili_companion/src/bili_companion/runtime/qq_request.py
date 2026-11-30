@@ -309,18 +309,21 @@ class QQVideoRequests:
             instruction+='只有一个观测段落时，综述及章节的segment_indices只能为[0]；篇幅随实际材料精简，短片无需扩写至250至400字。'
         remaining=deadline-self.monotonic()
         if remaining<2:raise TimeoutError('summary_deadline')
-        summary_engine=getattr(self.engine,'text_engine',None) or self.engine
+        engine = self.feedback_engine_factory(timeout=min(90,remaining-1)) if self.feedback_engine_factory else self.engine
+        summary_engine=getattr(engine,'text_engine',None) or engine
         if hasattr(summary_engine.client,'timeout'):summary_engine.client.timeout=max(1,min(90,remaining-1))
-        token=self.engine.ledger.owner.set(request_id)
+        token=engine.ledger.owner.set(request_id)
         try:
-            payload=self.engine._payload(instruction,data)
-            if hasattr(self.engine,'call_validated'):
-                response,identity,_=self.engine.call_validated(self.engine.observer_model,payload,
+            payload=engine._payload(instruction,data)
+            if self.feedback_engine_factory:
+                payload['generationConfig']['maxOutputTokens']=8192
+            if hasattr(engine,'call_validated'):
+                response,identity,_=engine.call_validated(engine.observer_model,payload,
                     response_validator=lambda response:validate_summary(response,segments,result['coverage_status']),
                     purpose='video-qq-summary')
             else:
-                response,identity,_=self.engine._call(self.engine.observer_model,payload,purpose='video-qq-summary')
-        finally:self.engine.ledger.owner.reset(token)
+                response,identity,_=engine._call(engine.observer_model,payload,purpose='video-qq-summary')
+        finally:engine.ledger.owner.reset(token)
         result['model_request_ids'].append(identity)
         parsed=validate_summary(response,segments,result['coverage_status'])
         result.update(parsed)
@@ -563,19 +566,25 @@ def build(config):
     from bili_companion.platform.bilibili import BilibiliPlatform
     from bili_companion.sync import SyncStore
     from bili_companion.cognition.gateway import GatewayClient, HYDROGEN
-    from bili_companion.cognition.routing import build_route, build_video_overlay, has_video_profiles, _profile_client
+    from bili_companion.cognition.routing import (QQ_MEDIA_ROUTES, build_qq_observer, build_route,
+        build_video_overlay, has_video_profiles, _profile_client)
     from bili_companion.cognition.video_budget import video_budget
     from bili_companion.policy.budget import AUTONOMOUS_VIDEO_ONLY
     hydrogen = config.get('vertex_model') == HYDROGEN
     routed = config.get('hydrogen_route') is not None
     scoped = config.get('budget_scope') == AUTONOMOUS_VIDEO_ONLY
     paid = has_video_profiles(config) or scoped
-    profile = None if hydrogen or routed else load_profile(config['provider_profile'], audit_costs=scoped)
+    ordered = 'qq_video_sol_profile' in config
+    profile = None if ordered or hydrogen or routed else load_profile(config['provider_profile'], audit_costs=scoped)
     database = Database(Path(config['state_dir'])/'qq_requests.sqlite3')
     memory = MemoryStore(Database(config['native_database']))
     calls=QQCallStore(database)
     bridge=SyncStore(Database(config['bridge_database']),endpoint='bilibili',local_id='hakimi-bilibili',peer_id='hakimi-qq')
     def new_engine():
+        if ordered:
+            engine = build_qq_observer(config, calls, memory, persona_loader=PersonaLoader(config.get('persona_dir')), bridge_store=bridge)
+            engine.account_id = config['account_id']
+            return engine
         if routed:
             engine=build_route(config,calls,memory,
                 persona_loader=PersonaLoader(config.get('persona_dir')),bridge_store=bridge,
@@ -612,7 +621,10 @@ def build(config):
     observation_models = [engine.observer_model, config.get('video_native_vertex_model'),
                           config.get('video_hydrogen_profile'),
                           config.get('hydrogen_route')]
-    if routed and engine.claude_video_engine is not None:
+    if ordered:
+        observation_models = [(key, config.get(field)) for key, field, *_ in QQ_MEDIA_ROUTES]
+        observation_models.append(('vertex', config.get('video_native_vertex_model')))
+    elif routed and engine.claude_video_engine is not None:
         observation_models.append(config['claude_video_profile'])
     observation_route = json.dumps(observation_models, sort_keys=True)
     return QQVideoRequests(database,memory,BilibiliPlatform(config['auth_state_dir']),MediaCollector(),engine,

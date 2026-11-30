@@ -17,48 +17,47 @@ from hakimi.tools import daily_report_store as store
 
 
 def sample_report(day='2026-11-30', issue=1):
-    para = (
-        '研究团队公开了新一代推理与长上下文架构细节，通过改进注意力稀疏路由与分块 KV Cache 管理，'
-        '在同等显存预算下显著降低了长序列解码延迟，并保持代码生成与数学推导精度稳定。'
-        '工程侧同时发布了量化校准脚本、基准评测集以及兼容主流推理引擎的内核实现。'
+    short = (
+        '研究团队公开了稀疏注意力路由与分块 KV Cache 管理方案，在同等显存预算下明显压低长序列解码延迟，'
+        '同时保持代码与数学推理精度稳定，并开放了量化校准脚本与推理内核。'
     )
     return {
         'day': day,
         'issue': issue,
-        'title': '稀疏推理与开源大模型新进展',
-        'subtitle': '长上下文加速、端侧芯片架构与多模态基准深度观察',
-        'editors_note': '早安呀，今天是美东早八点的技术雷达时间。过去24小时开源社区与算力底层都有不少干货，我把真正值得读的进展整理成两到三页带你看一遍。',
+        'title': '稀疏推理与端侧芯片新进展',
+        'subtitle': '长上下文加速、开源评测与硬件互联简报',
+        'editors_note': '早安，美东早八点的科技雷达上线了。今天把开源推理引擎、端侧芯片和几篇硬核工作浓缩成轻松好读的三页简报。',
         'lead_story': {
             'tag': '今日头版',
-            'headline': '新一代开源推理引擎实现长上下文显存占用减半',
+            'headline': '开源推理引擎实现长上下文显存占用减半',
             'source': 'Hugging Face Blog',
-            'summary': para + '\n\n' + para + ' 社区实测表明，在 128K 上下文吞吐场景下，单卡批处理吞吐提升接近两倍。',
-            'takeaway': '长上下文的瓶颈正从模型权重容量转向 KV Cache 带宽与调度粒度，这类系统级优化对本地部署和 Agent 长程任务最解渴。',
+            'summary': short + '\n\n社区实测显示，在 128K 长上下文批处理场景下，单卡吞吐较此前版本提升接近一倍，部署门槛进一步下降。',
+            'takeaway': '长上下文瓶颈正从权重容量转向 KV 带宽与调度粒度，这类系统级优化对本地部署与长程 Agent 最实用。',
         },
         'ai_frontiers': [
-            {'tag': '大模型', 'headline': '开放权重推理模型公布训练后强化学习细节', 'source': 'arXiv', 'body': para},
-            {'tag': 'Agent', 'headline': '工具调用评测基准新增多步错误恢复与隔离沙箱指标', 'source': 'Hacker News', 'body': para},
-            {'tag': '多模态', 'headline': '轻量级视觉语言模型在图表解析上刷新端侧纪录', 'source': 'Google AI Blog', 'body': para},
+            {'tag': '大模型', 'headline': '开放权重推理模型公布后训练细节', 'source': 'arXiv', 'body': short},
+            {'tag': 'Agent', 'headline': '工具调用基准新增沙箱错误恢复评测', 'source': 'Hacker News', 'body': short},
+            {'tag': '多模态', 'headline': '轻量级视觉语言模型刷新端侧图表解析纪录', 'source': 'Google AI Blog', 'body': short},
         ],
         'tech_radar': [
-            {'tag': '芯片架构', 'headline': '高带宽内存封装新方案提升 AI 加速器片间互联密度', 'source': 'Ars Technica', 'body': para},
-            {'tag': '编译器', 'headline': '开源 MLIR 后端新增对 FP8 混合精度融合算子的原生支持', 'source': 'GitHub', 'body': para},
-            {'tag': '存储系统', 'headline': '分布式向量检索引入自适应量化索引降低冷数据读取抖动', 'source': '机器之心', 'body': para},
+            {'tag': '芯片架构', 'headline': '高带宽内存封装新方案提升片间互联密度', 'source': 'Ars Technica', 'body': short},
+            {'tag': '编译器', 'headline': '开源 MLIR 后端原生支持 FP8 融合算子', 'source': 'GitHub', 'body': short},
+            {'tag': '存储系统', 'headline': '向量检索引入自适应量化降低冷数据抖动', 'source': '机器之心', 'body': short},
         ],
         'paper_spotlight': {
-            'title': 'Dynamic Sparse KV Routing for Long-Horizon Reasoning',
+            'title': 'Dynamic Sparse KV Routing',
             'source': 'arXiv cs.CL',
-            'problem': '自回归长链推理中 KV Cache 随步数线性膨胀，导致显存带宽成为首要瓶颈。',
-            'method': '提出基于历史注意力熵与查询聚类门控的块级动态保留策略，在推理过程中实时合并低贡献缓存块。',
-            'value': '无需重新预训练即可即插即用，在长数学证明和代码库级问答上几乎无损保持准确率。',
+            'problem': '长链推理中 KV Cache 线性膨胀，显存带宽迅速成为瓶颈。',
+            'method': '基于注意力熵与查询聚类门控，在推理期动态合并低贡献缓存块。',
+            'value': '无需重训即可即插即用，长数学推导与代码问答几乎无损。',
         },
         'quick_bytes': [
-            {'headline': 'Python 异步生态发布零拷贝管道补丁', 'source': 'Hacker News', 'note': '在高并发流式日志场景下减少约两成内存分配开销。'},
-            {'headline': '开源代码编辑器增强本地模型补全延迟监控', 'source': '少数派', 'note': '新增首字延迟与缓存命中率可视化面板。'},
-            {'headline': 'WebGPU 计算着色器矩阵乘基准更新', 'source': 'Ars Technica', 'note': '浏览器端小参数模型推理速度进一步逼近原生后端。'},
-            {'headline': '新版语音降噪模型开放 ONNX 权重', 'source': 'Hugging Face', 'note': '针对多人会议混响场景优化，可在 CPU 实时运行。'},
+            {'headline': 'Python 异步生态发布零拷贝管道补丁', 'source': 'Hacker News', 'note': '高并发流式日志场景内存分配减少约两成。'},
+            {'headline': '开源编辑器新增本地补全命中率面板', 'source': '少数派', 'note': '直观查看首字延迟与前缀缓存复用情况。'},
+            {'headline': 'WebGPU 矩阵乘基准更新', 'source': 'Ars Technica', 'note': '浏览器端小模型推理速度继续逼近原生后端。'},
+            {'headline': '新版语音降噪模型开放 ONNX 权重', 'source': 'Hugging Face', 'note': '优化多人会议混响，支持 CPU 实时运行。'},
         ],
-        'closing_note': '以上内容均整理自公开技术博客、论文预印本与开发者社区动态，仅供工程与研究参考；如果某条技术细节需要继续深挖，随时叫我展开看。',
+        'closing_note': '以上内容整理自公开技术博客与社区动态，未收录细节不作延伸；想细聊某条随时叫我。',
     }
 
 
@@ -98,14 +97,18 @@ class DailyReportTests(unittest.TestCase):
         self.assertTrue(pdf_path.is_file())
         self.assertGreaterEqual(saved['pdf_pages'], 2)
         self.assertLessEqual(saved['pdf_pages'], 3)
+        tex_text = Path(saved['tex_path']).read_text(encoding='utf-8')
+        self.assertNotIn('multicols', tex_text)
         with pymupdf.open(pdf_path) as doc:
             rect = doc[0].rect
             self.assertAlmostEqual(rect.width, 595.28, delta=3.0)
             self.assertAlmostEqual(rect.height, 841.89, delta=3.0)
             self.assertEqual(len(doc), saved['pdf_pages'])
+            for page in doc:
+                self.assertLessEqual(len(page.get_text().strip()), 1200)
         read_back = store.read_report(self.base)
         self.assertEqual(read_back['day'], '2026-11-30')
-        self.assertIn('稀疏推理与开源大模型新进展', read_back['text'])
+        self.assertIn('稀疏推理与端侧芯片新进展', read_back['text'])
         with self.assertRaises(ValueError):
             store.read_report(self.base, '2026-11-29')
 

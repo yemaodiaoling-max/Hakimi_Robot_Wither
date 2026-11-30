@@ -420,6 +420,7 @@ class CarbonSession(ArgonSession):
         if timeout is not None or claim.get('payload', {}).get('internal_review'):
             return super().generate(prompt, coordinator, claim, timeout=timeout)
         from hakimi.models.carbon_timing import turn_budget, CarbonProgress
+        from hakimi.models.vertex_model import QQ_REPLY_WAIT_FACTOR
         from hakimi.models.vertex_route import root_for
         with turn_budget(root_for(self.cwd) / 'state', coordinator, claim) as (_, seconds, save):
             from hakimi.models.carbon_timing import watch_delivery
@@ -434,8 +435,8 @@ class CarbonSession(ArgonSession):
                 self._carbon_actions = {}
                 self._carbon_attempts = []
                 hard_deadline = claim['deadline']
-                self._carbon_reserve = min(60, max(0, (hard_deadline - coordinator.clock()) / 2))
-                self._carbon_progress = CarbonProgress(coordinator, claim, seconds)
+                self._carbon_reserve = min(60 * QQ_REPLY_WAIT_FACTOR, max(0, (hard_deadline - coordinator.clock()) / 2))
+                self._carbon_progress = CarbonProgress(coordinator, claim, seconds, wait_factor=QQ_REPLY_WAIT_FACTOR)
                 try:
                     result = super().generate(prompt, coordinator, claim,
                         timeout=float('inf'))

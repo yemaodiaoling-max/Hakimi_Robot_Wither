@@ -35,14 +35,14 @@ class CarbonProgressTests(unittest.TestCase):
                 return {'ok':True}
             session = CarbonSession([],root,{},transport=transport,image_loader=lambda _:[],tool_runner=tool)
             with patch('hakimi.models.carbon_timing.CarbonProgress',
-                       side_effect=lambda c,k,s: CarbonProgress(c,k,s,clock)):
+                       side_effect=lambda c,k,s,**kw: CarbonProgress(c,k,s,clock,**kw)):
                 result=session.generate('fixture',coordinator,claim)
             self.assertTrue(result['reply_submitted'])
             self.assertEqual(coordinator.snapshot()['outcome'],'replied')
             self.assertGreater(now[0]-1000,420)
             self.assertTrue(any('请整理已有材料' in r for r in requests))
 
-    def test_carbon_can_deliver_after_four_and_a_half_minutes_without_progress(self):
+    def test_carbon_can_deliver_after_seven_minutes_without_progress(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             now = [1000.]
@@ -56,14 +56,14 @@ class CarbonProgressTests(unittest.TestCase):
                     coordinator.submit_reply(claim['token'], [args['text']], 'gemini'))
 
             def slow_response(payload, timeout):
-                self.assertAlmostEqual(timeout, 300)
-                now[0] += 270
+                self.assertAlmostEqual(timeout, 450)
+                now[0] += 420
                 self.assertIsNone(coordinator.claim_fallback())
                 call = {'functionCall': {'name': 'reply.send', 'args': {'text': '已完成'}}}
                 return {'candidates': [{'content': {'parts': [call]}, 'finishReason': 'STOP'}]}
 
             with patch('hakimi.models.carbon_timing.CarbonProgress',
-                       side_effect=lambda c, k, seconds: CarbonProgress(c, k, seconds, clock)), patch(
+                       side_effect=lambda c, k, seconds, **kw: CarbonProgress(c, k, seconds, clock, **kw)), patch(
                        'hakimi.models.argon_session.ArgonSession._request', side_effect=slow_response) as transport:
                 result = session.generate('fixture', coordinator, claim)
             transport.assert_called_once()

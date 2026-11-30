@@ -125,7 +125,8 @@ int main(int argc, char** argv) {
         std::size_t parsed;
         const std::string duration_arg = argv[1];
         const double duration = std::stod(duration_arg, &parsed);
-        if (parsed != duration_arg.size() || !std::isfinite(duration) || duration <= 0 || duration > 30.1) {
+        // The caller validates the picture track and includes up to one second of muxing tail.
+        if (parsed != duration_arg.size() || !std::isfinite(duration) || duration <= 0 || duration > 31) {
             throw std::runtime_error("clip duration outside bounds");
         }
         const int end = static_cast<int>(std::ceil(duration * sample_rate));

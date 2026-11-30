@@ -27,6 +27,7 @@ _MAX_STREAM_LINE_BYTES = 256 * 1024
 # Reservation bounds per million tokens. The relay's measured USD charges on
 # uncached requests included a 1.2 multiplier. Haiku reserves its long-input tier.
 _RATES = {
+    'gpt-6.2-sol': (Decimal('3.60'), Decimal('12')),
     'claude-haiku-5-5': (Decimal('.60'), Decimal('3')),
     'claude-sonnet-5-5': (Decimal('2.40'), Decimal('12')),
 }
@@ -50,17 +51,23 @@ def text_profile(config):
         if not Path(raw['api_key_file']).is_absolute():
             raise ValueError()
         _endpoint(raw['base_url'], False)
+        models = claude_line_models(raw['text_models'])
         for role in ('fast', 'reasoning'):
-            rates_for(raw['text_models'][role])
+            rates_for(models[role])
         # This profile holds the dedicated Claude text account. Older live
         # profiles named the Chat Completions transport or omitted the field.
-        return dict(raw, wire_protocol='anthropic')
+        return dict(raw, text_models=models, wire_protocol='anthropic')
     except (OSError, ValueError, KeyError, TypeError):
         raise CognitionUnavailable('text_profile_invalid') from None
 
 
 def load_config(watcher_path):
     return json.loads(Path(watcher_path).read_text(encoding='utf-8'))
+
+
+def claude_line_models(models):
+    from .flash_duty import SONNET_MODELS
+    return {role: 'gpt-6.2-sol' if model in SONNET_MODELS else model for role, model in models.items()}
 
 
 def claude_sonnet_effort(profile, model):
@@ -75,8 +82,8 @@ def text_settings(config, role):
     model = profile['text_models'][role]
     return dict(model=model, api_key_file=profile['api_key_file'],
                 base_url=profile['base_url'], budget=config,
-                reasoning_effort=claude_sonnet_effort(profile, model),
-                wire_protocol=profile['wire_protocol'])
+                reasoning_effort='low' if model == 'gpt-6.2-sol' else claude_sonnet_effort(profile, model),
+                wire_protocol='openai' if model == 'gpt-6.2-sol' else profile['wire_protocol'])
 
 
 def load_settings(watcher_path, role):

@@ -74,7 +74,7 @@ if [ "$SYSTEMD" = 1 ] && command -v systemctl >/dev/null; then
   mkdir -p "$UNITS"
   for unit in "$APP"/deploy/systemd/*.service "$APP"/deploy/systemd/*.timer; do
     [ -e "$unit" ] || continue
-    sed -e "s#@ROOT@#$ROOT#g" -e "s#@RUNTIME@#$ROOT/official_test_runtime#g" -e "s#@VENV@#$VENV#g" \
+    sed -e "s#@APP@#$APP#g" -e "s#@ROOT@#$ROOT#g" -e "s#@RUNTIME@#$ROOT/official_test_runtime#g" -e "s#@VENV@#$VENV#g" \
         -e "s#@ENCODER_VENV@#$VENV#g" -e "s#@GATEWAY@#$GATEWAY#g" -e "s#@VIDEO@#$VIDEO#g" \
         "$unit" > "$UNITS/$(basename "$unit").new"
     mv "$UNITS/$(basename "$unit").new" "$UNITS/$(basename "$unit")"

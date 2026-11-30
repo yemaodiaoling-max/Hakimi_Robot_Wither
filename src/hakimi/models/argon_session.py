@@ -111,9 +111,14 @@ class ArgonSession(VertexSession):
         self._probe_event = claim['payload']
         self._owns_turn = lambda: coordinator.check_token(claim['token'], 'gemini')
         self._using_backup = False
+        self._qq_vertex_reply = not isinstance(claim['payload'].get('internal_review'), dict)
         try:
+            if (self._qq_vertex_reply and not self._video_turn and hasattr(coordinator, 'allow_vertex_reply_wait')
+                    and not coordinator.allow_vertex_reply_wait(claim['token'])):
+                raise RuntimeError('vertex_turn_ownership_lost')
             return super().generate(prompt, coordinator, claim, **kwargs)
         finally:
+            self._qq_vertex_reply = False
             self._owns_turn = None
             self._probe_event = None
 

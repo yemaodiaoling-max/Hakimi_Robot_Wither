@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from bili_companion.cognition.gateway import GatewayClient, NATIVE_VIDEO_SOURCES
 from bili_companion.cognition.live import BudgetPaused, CognitionEngine, OBSERVER
@@ -104,6 +104,36 @@ class NativeVideoRouteTests(unittest.TestCase):
         result = self.route.observe(self.chunk, self.scope, 0, allow_decision=False,
                                     video_context={'continuous_viewing': True})
         self.assertEqual([item.media_start for item in result.observation.evidence], [event['start'] for event in observed['events']])
+
+    def test_qq_failover_stops_at_first_valid_tier_or_after_vertex(self):
+        from bili_companion.cognition.gateway import CognitionUnavailable
+        from bili_companion.cognition.routing import QQ_MEDIA_ORDER
+
+        order = ('qq-video-hydrogen', 'qq-video-sol', 'qq-claude-sol', NATIVE_VIDEO_ROUTE)
+        self.assertEqual(QQ_MEDIA_ORDER, order)
+        self.route.observation_order = order
+        self.route.video_routes = dict.fromkeys(order)
+        payload = self.route._payload('observe', {}, 'clip')
+        for accepted in range(len(order)+1):
+            with self.subTest(accepted=accepted):
+                calls = []
+                def attempt(key, *args, **kwargs):
+                    calls.append(key)
+                    if len(calls)-1 == accepted:
+                        return {}, key, {}
+                    failure = CognitionUnavailable('provider_http_503')
+                    failure.request_ids = (key,)
+                    raise failure
+                with patch.object(self.route, '_attempt_video_route', attempt):
+                    if accepted < len(order):
+                        _, identity, _ = self.route._call(PRIMARY,payload,purpose='video-observe')
+                        self.assertEqual(identity, order[accepted])
+                    else:
+                        with self.assertRaises(CognitionUnavailable) as failed:
+                            self.route._call(PRIMARY,payload,purpose='video-observe')
+                        self.assertEqual(failed.exception.request_ids, order)
+                self.assertEqual(calls, list(order[:accepted+1]))
+        self.assertFalse(self.legacy.requests)
 
     def test_wrong_native_model_preserves_accounting_and_uses_transcript(self):
         wrong_model = dict(response(self.observed()), modelVersion='different-model')

@@ -45,15 +45,18 @@ class CarbonProgress:
     delivery = {'reply.send', 'reply.skip', 'voice.speak', 'voice.hum', 'math.send', 'files.send',
                 'chat.export', 'diary.export', 'daily_report.send', 'members.mention', 'image.draw'}
 
-    def __init__(self, coordinator, claim, measured, clock=time.monotonic):
+    def __init__(self, coordinator, claim, measured, clock=time.monotonic, *, wait_factor=1):
         self.coordinator = coordinator
         self.token = claim['token']
         self.clock = clock
         self.started = self.last = clock()
-        self.idle = max(MIN_IDLE_SECONDS, min(MAX_IDLE_SECONDS, measured or 0))
+        base_idle = max(MIN_IDLE_SECONDS, min(MAX_IDLE_SECONDS, measured or 0))
+        self.min_idle = MIN_IDLE_SECONDS * wait_factor
+        self.max_idle = MAX_IDLE_SECONDS * wait_factor
+        self.idle = base_idle * wait_factor
         self.saved = None
         deadline = claim.get('deadline')
-        self.hard_deadline = deadline if deadline is not None and deadline - coordinator.clock() <= self.idle else None
+        self.hard_deadline = deadline if deadline is not None and deadline - coordinator.clock() <= base_idle else None
         self.lease_deadline = None
         self.expires_at = claim.get('expires_at')
         self.handoff = False
@@ -73,7 +76,7 @@ class CarbonProgress:
     def touch(self):
         self.remaining()
         now = self.clock()
-        self.idle = max(self.idle, min(MAX_IDLE_SECONDS, math.ceil((now - self.last) * 1.5)))
+        self.idle = max(self.idle, min(self.max_idle, math.ceil((now - self.last) * 1.5)))
         self.last = now
         if self.saved is None or now - self.saved >= 5:
             end = self.coordinator.clock() + self.idle + 5
@@ -106,10 +109,10 @@ class CarbonProgress:
 
     def prepare(self, names, contents):
         elapsed = self.clock() - self.started
-        if self.nudged is None and (self.rounds >= 5 or self.calls >= 12 or elapsed >= MIN_IDLE_SECONDS):
+        if self.nudged is None and (self.rounds >= 5 or self.calls >= 12 or elapsed >= self.min_idle):
             contents[-1]['parts'].append({'text': '请整理已有材料作答，仅在还差关键依据时再查。'})
             self.nudged = self.rounds
-        elif self.nudged is not None and (self.rounds >= self.nudged + 2 or self.calls >= 18 or elapsed >= MAX_IDLE_SECONDS):
+        elif self.nudged is not None and (self.rounds >= self.nudged + 2 or self.calls >= 18 or elapsed >= self.max_idle):
             if self.closing:
                 # A failed delivery tool or a mention lookup can still finish as plain text.
                 return set()

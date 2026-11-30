@@ -149,18 +149,16 @@ class LiveRecorder:
         self.target, self.directory = target, Path(output_dir) / ("live_"+uuid.uuid4().hex)
         self.ffmpeg, self.ffprobe = str(ffmpeg), str(ffprobe)
         self.duration, self.max_queue, self.clock = duration, max_queue, clock
-        # A stream whose open segment stops growing this long is stalled: restart
-        # it early instead of waiting out the whole clip timeout.
         self.stall_seconds = stall_seconds
         self.skipped = []
         self._queue, self._last_seen, self._error = [], -1, None
         self._reason = None
         self._log = self.directory / "ffmpeg.log"
-        self._tail_state, self._grew_at = None, None
+        self._activity_at = None
         self._closed_at = {}
         self._condition = threading.Condition()
         self._stop = threading.Event()
-        self._proc = self._thread = None
+        self._proc = self._thread = self._progress_thread = None
 
     def start(self):
         if self._proc is not None:
@@ -168,7 +166,8 @@ class LiveRecorder:
         self.directory.mkdir(parents=True, exist_ok=True)
         headers = "".join(k+": "+v+"\r\n" for k,v in self.target.headers.items()
                           if k in {"Referer", "User-Agent"} and "\r" not in v and "\n" not in v)
-        args = [self.ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-threads", "1"]
+        args = [self.ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-threads", "1",
+                "-nostats", "-stats_period", "1", "-progress", "pipe:1"]
         for url in ([self.target.url, self.target.audio_url] if self.target.audio_url else [self.target.url]):
             args += ["-rw_timeout", "12000000", "-headers", headers, "-i", url]
         args += ["-map", "0:v:0", "-map", "1:a:0" if self.target.audio_url else "0:a:0",
@@ -182,32 +181,51 @@ class LiveRecorder:
         self.started_at = self.clock()
         try:
             with open(self._log, "wb") as errors:
-                self._proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                self._proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                               stderr=errors, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except OSError:
             raise MediaError("live_start_failed") from None
+        self._progress_thread = threading.Thread(target=self._read_progress, name="live-progress", daemon=True)
+        self._progress_thread.start()
         self._thread = threading.Thread(target=self._monitor, name="live-segments", daemon=True)
         self._thread.start()
         return self
 
+    def _read_progress(self):
+        # MP4 writes can be buffered for most of a segment. FFmpeg reports
+        # encoded frames and muxed timestamps independently of file writes.
+        values = {b"frame": 0, b"out_time_us": 0}
+        try:
+            with self._proc.stdout as progress:
+                for line in progress:
+                    key, _, raw_value = line.partition(b"=")
+                    if key not in values:
+                        continue
+                    try:
+                        value = int(raw_value)
+                    except ValueError:  # Some reports use N/A before data flows.
+                        continue
+                    if value > values[key]:
+                        values[key] = value
+                        with self._condition:
+                            self._activity_at = time.monotonic()
+                            self._condition.notify_all()
+        except OSError:
+            # The segment monitor still handles closed clips and process exit.
+            pass
+
     def _monitor(self):
         try:
             while not self._stop.is_set():
-                paths = sorted(self.directory.glob("part_*.mp4"))
                 ended = self._proc.poll() is not None
+                paths = sorted(self.directory.glob("part_*.mp4"))
                 closed = paths if ended else paths[:-1]
-                if paths and not ended:
-                    try:
-                        state = (paths[-1].name, paths[-1].stat().st_size)
-                    except FileNotFoundError:
-                        state = self._tail_state
-                    if state != self._tail_state:
-                        self._tail_state, self._grew_at = state, time.monotonic()
                 with self._condition:
                     for path in closed:
                         index = int(path.stem.split("_")[-1])
                         if index > self._last_seen:
                             self._last_seen = index
+                            self._activity_at = time.monotonic()
                             self._closed_at[index] = self.clock()
                             self._queue.append((index, path))
                     while len(self._queue) > self.max_queue:
@@ -243,27 +261,31 @@ class LiveRecorder:
     def next_clip(self, timeout=45, *, latest=True):
         """Wait for the next closed segment.
 
-        Stalled (open segment not growing for stall_seconds once data has
-        flowed): MediaError("live_stalled") right away, so the caller restarts.
-        Still growing at ``timeout``: a slow but live stream gets up to twice
-        the timeout before TimeoutError.
+        Allow ``timeout`` for FFmpeg to get started. Once frames or segments
+        arrive, allow up to twice that time for a slow segment, provided that
+        encoding or segment delivery continues within ``stall_seconds``.
         """
         started = time.monotonic()
         deadline, hard = started+timeout, started+2*timeout
         with self._condition:
             while not self._queue:
-                if self._error or self._stop.is_set():
-                    raise MediaError(self._error or "stopped", self._reason)
+                if self._stop.is_set():
+                    raise MediaError("stopped")
+                if self._error:
+                    raise MediaError(self._error, self._reason)
                 now = time.monotonic()
-                grew_at = self._grew_at
-                if grew_at is not None and now-max(grew_at, started) >= self.stall_seconds:
-                    raise MediaError("live_stalled")
-                growing = grew_at is not None and now-grew_at < min(5, self.stall_seconds)
-                limit = hard if growing else deadline
+                limit = deadline
+                if self._activity_at is not None:
+                    stalled_at = self._activity_at+self.stall_seconds
+                    if now >= stalled_at:
+                        raise MediaError("live_stalled")
+                    limit = min(stalled_at, hard)
                 left = limit-now
                 if left <= 0:
                     raise TimeoutError("live_segment_timeout")
-                self._condition.wait(min(left, 1))
+                self._condition.wait(left)
+            if self._stop.is_set():
+                raise MediaError("stopped")
             while latest and len(self._queue) > 1:
                 index, path = self._queue.pop(0)
                 self._closed_at.pop(index, None)
@@ -294,7 +316,9 @@ class LiveRecorder:
             raise MediaError("invalid_live_segment:" + (str(exc) if isinstance(exc, MediaError) else type(exc).__name__)) from None
 
     def stop(self):
-        self._stop.set()
+        with self._condition:
+            self._stop.set()
+            self._condition.notify_all()
         if self._proc is not None and self._proc.poll() is None:
             self._proc.terminate()
             try:
@@ -304,12 +328,12 @@ class LiveRecorder:
                 self._proc.wait(timeout=3)
         if self._thread is not None:
             self._thread.join(timeout=3)
-        with self._condition:
-            self._condition.notify_all()
+        if self._progress_thread is not None:
+            self._progress_thread.join(timeout=3)
         # Only recorder-owned artifacts; returned clips must already be consumed.
         for path in self.directory.glob("part_*.mp4"):
             path.unlink(missing_ok=True)
-        (self.directory / "ffmpeg.log").unlink(missing_ok=True)
+        self._log.unlink(missing_ok=True)
         try:
             self.directory.rmdir()
         except OSError:
