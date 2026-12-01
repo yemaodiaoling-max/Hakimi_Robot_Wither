@@ -117,7 +117,8 @@ def _classify_companion_duty(text, base, config_path=None):
         {'role': 'system', 'content': SYSTEM_PROMPT},
         {'role': 'user', 'content': text},
     ]
-    dedicated_review = bool(config.get('qq_review_sonnet_profile') or config.get('qq_review_haiku_profile'))
+    hydrogen_first = bool(config.get('review_hydrogen_first'))
+    dedicated_review = hydrogen_first or bool(config.get('qq_review_sonnet_profile') or config.get('qq_review_haiku_profile'))
     has_sol = bool(config.get('qq_review_sol_profile') or config.get('video_selection_profile'))
 
     def limits(model, recover=False):
@@ -136,7 +137,7 @@ def _classify_companion_duty(text, base, config_path=None):
             raise client.CognitionUnavailable('companion_review_invalid_response') from None
 
     def standby(_):
-        if has_sol:
+        if hydrogen_first or has_sol:
             return _classify_original_sol(messages, config)
         try:
             settings = (client.review_standby_settings(config) if dedicated_review

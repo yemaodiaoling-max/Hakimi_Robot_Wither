@@ -56,11 +56,12 @@ def preferred_text_duty(config, lane):
 
     key = {'qq': 'qq_hydrogen_profile', 'review': 'qq_review_sonnet_profile',
            'review_haiku': 'qq_review_haiku_profile'}[lane]
-    selected = config.get(key)
+    hydrogen = lane == 'qq' or (lane == 'review' and config.get('review_hydrogen_first'))
+    selected = config.get('qq_hydrogen_profile' if hydrogen else key)
     if not selected:
         return None
     try:
-        profile = load_duty_profile(config, qq_text=lane == 'qq', review=lane == 'review',
+        profile = load_duty_profile(config, qq_text=hydrogen, review=lane == 'review' and not hydrogen,
                                     review_haiku=lane == 'review_haiku', audit_costs=False)
     except CognitionUnavailable:
         return None
@@ -90,6 +91,12 @@ def active_text_models(config):
 
     active = {}
     for lane in ('qq', 'review'):
+        if lane == 'review' and config.get('review_hydrogen_first'):
+            from .video_duty import VideoDuty
+            route = preferred_text_duty(config, lane)
+            if route and not VideoDuty.standby_for(_storage(config), 'text-review', route[0]):
+                active[lane] = route[1]
+            continue
         model = active_preference(lane, lane)
         if not model and lane == 'review':
             model = active_preference('review_haiku', lane)
@@ -109,6 +116,27 @@ def run_text_duty(config, lane, generate, standby, *, allow_hydrogen=True):
 
     def with_haiku(_):
         return with_profile(preferred_text_duty(config, 'review_haiku'), standby)
+
+    if lane == 'review' and config.get('review_hydrogen_first'):
+        from .video_duty import VideoDuty
+        route = preferred_text_duty(config, lane)
+        if route is None:
+            return standby(None)
+        profile, model = route
+        duty = VideoDuty(_storage(config), 'text-review', profile)
+        ticket = duty.admit(time.time())
+        if ticket is None:
+            return standby(None)
+        try:
+            result = generate(model, False)
+        except Exception as exc:
+            if not _provider_error(exc):
+                raise
+            failure = exc if isinstance(exc, CognitionUnavailable) else CognitionUnavailable('provider_unavailable')
+            duty.finish(ticket, time.time(), failure)
+            return standby(exc)
+        duty.finish(ticket, time.time())
+        return result
 
     if lane == 'qq' and not allow_hydrogen:
         return standby(None)

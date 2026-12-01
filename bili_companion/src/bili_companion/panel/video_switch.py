@@ -96,8 +96,10 @@ def status():
     text_fallbacks={}
     preferred_qq=preferred_text_duty(config, 'qq')
     preferred_review=preferred_text_duty(config, 'review')
-    preferred_review_haiku=preferred_text_duty(config, 'review_haiku') if config.get(REVIEW_PROFILES['alternate']) else None
-    configured_review=any(config.get(key) for key in REVIEW_PROFILES.values())
+    hydrogen_first=config.get('review_hydrogen_first')
+    review_profiles={'primary':'qq_hydrogen_profile'} if hydrogen_first else REVIEW_PROFILES
+    preferred_review_haiku=None if hydrogen_first else preferred_text_duty(config, 'review_haiku')
+    configured_review=hydrogen_first or any(config.get(key) for key in review_profiles.values())
     review_route=None
     active=active_text_models(config)
     claude_video=None
@@ -127,7 +129,7 @@ def status():
         for slot, preferred in (('primary',preferred_review),('alternate',preferred_review_haiku)):
             if not preferred:
                 continue
-            selected=read(Path(config[REVIEW_PROFILES[slot]]))
+            selected=read(Path(config[review_profiles[slot]]))
             model=preferred[1]
             verification=selected['verification'].get(model, {})
             review_route[slot]=dict(model=model,provider=urlsplit(selected['base_url']).hostname,
@@ -135,7 +137,12 @@ def status():
             if active.get('review')==model:
                 review_route['active_slot']=slot
         try:
-            settings=review_standby_settings(config)
+            if hydrogen_first:
+                from bili_companion.cognition.profile import load_review_sol_profile
+                sol=load_review_sol_profile(config, audit_costs=False)
+                settings=dict(model=sol.observer_model,base_url=sol.base_url)
+            else:
+                settings=review_standby_settings(config)
         except CognitionUnavailable:
             pass
         else:

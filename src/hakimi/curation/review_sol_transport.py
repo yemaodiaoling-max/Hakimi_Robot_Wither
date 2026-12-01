@@ -42,22 +42,12 @@ def _accepted_output(response):
 
 
 def verified_profile(config):
-    from bili_companion.cognition.profile import load_profile
-    from bili_companion.cognition.routing import _same_relay_account
+    from bili_companion.cognition.profile import load_review_sol_profile
 
-    primary_path = (config.get('qq_review_original_account_profile')
-                    or config.get('qq_hydrogen_profile')
-                    or config.get('qq_flash_low_profile'))
-    if not primary_path:
-        raise ValueError('REVIEW_API_CONFIG')
-    primary = load_profile(primary_path, text_only=True)
-    profile = load_profile(config.get('qq_review_sol_profile') or config['video_selection_profile'],
-                           text_only=True)
-    if (profile.observer_model != MODEL or profile.raw.get('wire_protocol') != 'responses'
-            or not profile.raw.get('single_pass') or not _same_relay_account(
-                primary.base_url, primary.api_key_file, profile.base_url, profile.api_key_file)):
-        raise ValueError('REVIEW_API_CONFIG')
-    return profile
+    try:
+        return load_review_sol_profile(config)
+    except Exception:
+        raise ValueError('REVIEW_API_CONFIG') from None
 
 
 def complete(config, messages, *, max_tokens, timeout):

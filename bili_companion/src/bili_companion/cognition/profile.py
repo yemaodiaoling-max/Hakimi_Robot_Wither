@@ -309,3 +309,28 @@ def _cached_flash_tariff(state_dir, model, now):
     if row['input_rate'] is not None and 0 <= now-row['checked_at'] <= FLASH_TARIFF_MAX_AGE:
         return Decimal(row['input_rate']), Decimal(row['output_rate'])
     raise CognitionUnavailable('flash_tariff_unavailable')
+
+
+def load_review_sol_profile(config, *, audit_costs=True):
+    from .routing import _same_relay_account
+
+    path = config.get('qq_review_sol_profile') or config.get('video_selection_profile')
+    if not path:
+        raise CognitionUnavailable('companion_review_sol_missing')
+    sol = load_profile(path, text_only=True, audit_costs=audit_costs)
+    if (sol.observer_model != 'gpt-6.2-sol' or sol.base_url.rstrip('/') != ORIGINAL_RELAY_URL
+            or sol.raw.get('wire_protocol') != 'responses' or not sol.raw.get('single_pass')):
+        raise CognitionUnavailable('companion_review_sol_invalid')
+    # Account identity is independent of whether the primary model is available.
+    anchor = (config.get('qq_review_original_account_profile') or config.get('qq_hydrogen_profile')
+              or config.get('qq_flash_low_profile'))
+    if not anchor:
+        raise CognitionUnavailable('companion_review_account_missing')
+    try:
+        identity = json.loads(Path(anchor).read_text(encoding='utf-8'))
+        matches = _same_relay_account(identity['base_url'], identity['api_key_file'], sol.base_url, sol.api_key_file)
+    except (OSError, KeyError, AttributeError, ValueError, TypeError):
+        raise CognitionUnavailable('companion_review_account_unavailable') from None
+    if not matches:
+        raise CognitionUnavailable('companion_review_account_mismatch')
+    return sol

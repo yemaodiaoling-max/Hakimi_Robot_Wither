@@ -73,6 +73,18 @@ def _card_values(value):
     yield from walk(value, text_ok=True)
 
 
+def _starts_with_json(text):
+    """A raw card payload, not chat text that merely opens with "[引用消息…]" or "[CQ:at…]"."""
+    text = _decode(text).lstrip()
+    if not text.startswith(("{", "[", '"')):
+        return False
+    try:
+        json.JSONDecoder().raw_decode(text)
+    except ValueError:
+        return False
+    return True
+
+
 def find_url(text):
     structured = isinstance(text, (dict, list))
     if not structured:
@@ -81,7 +93,7 @@ def find_url(text):
         if cq:
             text = text[cq.end():]
             structured = True
-        else:structured = _decode(text).lstrip().startswith(("{", "[", '"')) and not text.startswith("[B站")
+        else:structured = _starts_with_json(text)
     values = _card_values(text) if structured else [_decode(text)]
     qq_share = None
     for value in values:
