@@ -2,9 +2,46 @@
 import asyncio
 import base64
 import hashlib
+import io
 import time
 from urllib.parse import urlsplit
 import urllib.request
+
+SMALL_UPLOAD = 5*1024*1024
+# The link from the VPS to QQ sometimes drops to ~35 KB/s, so a 2 MB sticker
+# outlasts the 45 s /files timeout; large static images go up re-encoded.
+SHRINK_IMAGES_FROM = 600*1024
+
+
+def upload_bytes(path, kind):
+    """(bytes, file name) to upload: big static images re-encoded smaller, anything else as is."""
+    data = path.read_bytes()
+    if kind != 1 or len(data) <= SHRINK_IMAGES_FROM:
+        return data, path.name
+    try:
+        from PIL import Image
+        with Image.open(io.BytesIO(data)) as image:
+            if getattr(image, "n_frames", 1) != 1:
+                return data, path.name  # animated stickers keep their motion
+            image.load()
+            alpha = image.mode in ("RGBA", "LA", "PA") or (image.mode == "P" and "transparency" in image.info)
+            out = io.BytesIO()
+            if alpha:
+                small = image.convert("RGBA")
+                small.thumbnail((1024, 1024))
+                small.quantize(256, method=Image.Quantize.FASTOCTREE).save(out, "PNG", optimize=True)
+                suffix = ".png"
+            else:
+                small = image.convert("RGB")
+                small.thumbnail((2048, 2048))
+                small.save(out, "JPEG", quality=85, optimize=True)
+                suffix = ".jpg"
+    except Exception:
+        return data, path.name
+    smaller = out.getvalue()
+    if len(smaller) > len(data)*3//4:
+        return data, path.name  # already compact (e.g. the daily report pages)
+    return smaller, path.stem + suffix
 
 
 def hashes(path):
@@ -49,10 +86,20 @@ async def upload(api, group, path, kind, *, private=False):
     cache = getattr(api, "_file_cache", {})
     if fingerprint in cache and cache[fingerprint][0] > time.time():return cache[fingerprint][1]
     prefix = f"/v2/{'users' if private else 'groups'}/{group}"
-    if stat.st_size < 5*1024*1024:
-        data = await asyncio.to_thread(path.read_bytes)
-        result = await api.call("POST", prefix+"/files", {"file_type": kind, "file_name": path.name,
-            "srv_send_msg": False, "file_data": base64.b64encode(data).decode("ascii")})
+    data = None
+    if stat.st_size < SMALL_UPLOAD or kind == 1:
+        data, name = await asyncio.to_thread(upload_bytes, path, kind)
+    if data is not None and len(data) < SMALL_UPLOAD:
+        body = {"file_type": kind, "file_name": name, "srv_send_msg": False,
+                "file_data": base64.b64encode(data).decode("ascii")}
+        for attempt in range(2):
+            try:
+                result = await api.call("POST", prefix+"/files", body)
+                break
+            except OfficialError as exc:
+                # srv_send_msg=False only stores the file, so a second try cannot post twice.
+                if exc.code != "NETWORK_UNKNOWN" or attempt:
+                    raise
     else:
         digest = await asyncio.to_thread(hashes, path)
         prepared = await api.call("POST", prefix+"/upload_prepare", {
