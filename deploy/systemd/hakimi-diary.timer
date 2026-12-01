@@ -3,6 +3,11 @@ Description=Write Hakimi's private diary every evening
 
 [Timer]
 OnCalendar=*-*-* 22:30:00 America/New_York
+OnCalendar=*-*-* 22:36:00 America/New_York
+OnCalendar=*-*-* 22:40:00 America/New_York
+OnCalendar=*-*-* 22:50:00 America/New_York
+OnCalendar=*-*-* 23:10:00 America/New_York
+OnCalendar=*-*-* 23:40:00 America/New_York
 Persistent=true
 
 [Install]

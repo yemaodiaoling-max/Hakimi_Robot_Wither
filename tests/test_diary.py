@@ -1,3 +1,4 @@
+from datetime import datetime
 import json,tempfile,unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -44,5 +45,76 @@ class DiaryTests(unittest.TestCase):
         self.assertFalse(files[0].exists())
         receipt=json.loads((self.base/'state/diary_receipts'/f"{result['reply_id']}.json").read_text())
         self.assertEqual(receipt['status'],'delivered')
+
+
+class DiaryDailyResilienceTests(unittest.TestCase):
+    def _sample_reply(self):
+        payload = json.dumps({
+            'title': '测试标题',
+            'text': '测试正文第一段。\n\n第二段猫系观察。',
+            'image_prompt': '紫色长发猫耳少女坐在窗边看夜空。',
+        }, ensure_ascii=False)
+        return {'candidates': [{'content': {'role': 'model', 'parts': [{'text': payload}]}}]}
+
+    def test_antigravity_timeout_retries_then_falls_back_to_vertex(self):
+        from hakimi.features import diary_daily
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as tmp:
+            root = Path(tmp).resolve()
+            (root / 'state').mkdir()
+            (root / 'antigravity_tasks.json').write_text(json.dumps({'diary': 'gemini-4-neon-medium'}), encoding='utf-8')
+            route = unittest.mock.Mock(enabled=True, model='gemini-4-hydrogen')
+            route.client_environment.side_effect = lambda env: dict(env)
+            with patch.dict('os.environ', {'HAKIMI_ROOT': str(root)}), \
+                    patch.object(diary_daily, 'ROOT', root), \
+                    patch('hakimi.features.diary_daily.diary_material', return_value=[]), \
+                    patch('hakimi.models.provider_health.availability', return_value={'mode': 'auto', 'fast': False, 'user_paused': False}), \
+                    patch('hakimi.models.antigravity_tasks.diary_text', side_effect=TimeoutError('timed out')) as agy, \
+                    patch('hakimi.features.diary_daily.time.sleep') as sleeper, \
+                    patch('hakimi.models.vertex_route.load', return_value=route), \
+                    patch('hakimi.models.vertex_route.enforce_primary'), \
+                    patch('hakimi.models.vertex_session.VertexSession._request', return_value=self._sample_reply()) as req, \
+                    patch('hakimi.models.fallback_runner.run_fallback', side_effect=AssertionError('must not reach dsh')):
+                res = diary_daily.generate('2026-11-30')
+            self.assertEqual(res['status'], 'awaiting_art')
+            self.assertEqual(res['provider'], 'gemini')
+            self.assertEqual([c.args[2] for c in agy.call_args_list], [180, 150])
+            sleeper.assert_called_once_with(3)
+            self.assertEqual(req.call_count, 1)
+            self.assertEqual(read_entry(root, '2026-11-30')['provider'], 'gemini')
+
+    def test_antigravity_permanent_error_skips_second_attempt_and_falls_back_to_vertex(self):
+        from hakimi.features import diary_daily
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as tmp:
+            root = Path(tmp).resolve()
+            (root / 'state').mkdir()
+            (root / 'antigravity_tasks.json').write_text(json.dumps({'diary': 'gemini-4-neon-medium'}), encoding='utf-8')
+            route = unittest.mock.Mock(enabled=True, model='gemini-4-hydrogen')
+            route.client_environment.side_effect = lambda env: dict(env)
+            with patch.dict('os.environ', {'HAKIMI_ROOT': str(root)}), \
+                    patch.object(diary_daily, 'ROOT', root), \
+                    patch('hakimi.features.diary_daily.diary_material', return_value=[]), \
+                    patch('hakimi.models.provider_health.availability', return_value={'mode': 'auto', 'fast': False, 'user_paused': False}), \
+                    patch('hakimi.models.antigravity_tasks.diary_text', side_effect=RuntimeError('antigravity_login_required')) as agy, \
+                    patch('hakimi.features.diary_daily.time.sleep') as sleeper, \
+                    patch('hakimi.models.vertex_route.load', return_value=route), \
+                    patch('hakimi.models.vertex_route.enforce_primary'), \
+                    patch('hakimi.models.vertex_session.VertexSession._request', return_value=self._sample_reply()):
+                res = diary_daily.generate('2026-11-30')
+            self.assertEqual(res['provider'], 'gemini')
+            self.assertEqual(agy.call_count, 1)
+            sleeper.assert_not_called()
+
+    def test_daily_window_covers_retry_hours_and_force_overrides_window(self):
+        from hakimi.features import diary_daily
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as tmp:
+            root = Path(tmp).resolve()
+            (root / 'state').mkdir()
+            with patch.object(diary_daily, 'ROOT', root), \
+                    patch.object(diary_daily, 'generate', return_value={'status': 'awaiting_art', 'day': '2026-11-30'}) as gen:
+                self.assertEqual(diary_daily.daily(datetime(2026, 11, 30, 22, 29, tzinfo=diary_daily.ZONE)), {'status': 'outside_window'})
+                self.assertEqual(diary_daily.daily(datetime(2026, 12, 1, 0, 0, tzinfo=diary_daily.ZONE)), {'status': 'outside_window'})
+                self.assertEqual(diary_daily.daily(datetime(2026, 11, 30, 23, 45, tzinfo=diary_daily.ZONE))['day'], '2026-11-30')
+                self.assertEqual(diary_daily.daily(datetime(2026, 12, 1, 0, 5, tzinfo=diary_daily.ZONE), force=True, day='2026-11-30')['day'], '2026-11-30')
+            self.assertEqual([c.args[0] for c in gen.call_args_list], ['2026-11-30', '2026-11-30'])
 
 if __name__=='__main__':unittest.main()
