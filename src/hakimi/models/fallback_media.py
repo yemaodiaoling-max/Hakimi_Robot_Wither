@@ -66,8 +66,10 @@ def _encode_image(path, alias, message_id):
         with Image.open(path) as source:
             if source.width * source.height > 24_000_000:
                 return None
-            image = ImageOps.exif_transpose(source)
-            # A still frame is sufficient for the conversational image brief.
+            from hakimi.models.gif_storyboard import storyboard
+            board = storyboard(source)
+            # An animated image becomes one sheet of time-ordered frames (its header says so).
+            image = board[0] if board else ImageOps.exif_transpose(source)
             image.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
             if image.width * image.height > 1_000_000:
                 scale = (1_000_000 / (image.width * image.height)) ** .5

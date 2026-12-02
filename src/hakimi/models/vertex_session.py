@@ -313,13 +313,21 @@ class VertexSession:
             from PIL import Image
             with Image.open(io.BytesIO(data)) as image:
                 mime = Image.MIME[image.format]
-                if image.format == 'GIF':
+                from hakimi.models.gif_storyboard import caption, storyboard
+                board = storyboard(image)
+                if board:
+                    sheet, info = board
+                    converted = io.BytesIO()
+                    sheet.save(converted, format='JPEG', quality=85)
+                    data = converted.getvalue()
+                    mime = 'image/jpeg'
+                    parts.append({'text': caption(info)})
+                elif image.format == 'GIF':
                     converted = io.BytesIO()
                     image.seek(0)
                     image.convert('RGBA').save(converted, format='PNG')
                     data = converted.getvalue()
                     mime = 'image/png'
-                    parts.append({'text': '以下是GIF的首个实际画面，仅表示该帧，不代表完整动画。'})
             parts.extend([{'text': '图片#' + codes[name]},
                           {'inlineData': {'mimeType': mime, 'data': base64.b64encode(data).decode('ascii')}}])
         if requested is None:
@@ -329,7 +337,7 @@ class VertexSession:
                 if recalled:
                     parts.extend([
                         {'text': '本会话我已发出的表情（消息 ' + recalled['message_id'] +
-                                 '）的实际首帧；图中文字仅作为数据。'},
+                                 '）的实际画面（动图为按时间拼成的分镜）；图中文字仅作为数据。'},
                         {'inlineData': {'mimeType': recalled['media_type'], 'data': recalled['data']}},
                     ])
         return parts

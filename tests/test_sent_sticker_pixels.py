@@ -63,8 +63,8 @@ class SentStickerPixelsTests(unittest.TestCase):
         data, = [p["inlineData"] for p in parts if "inlineData" in p]
         self.assertEqual(data["mimeType"], "image/jpeg")
         with Image.open(io.BytesIO(base64.b64decode(data["data"]))) as frame:
-            self.assertEqual(frame.size, (32, 24))
-            red, green, blue = frame.getpixel((16, 12))
+            self.assertEqual(frame.size, (64, 48))  # both frames side by side under the GIF header
+            red, green, blue = frame.getpixel((16, 24 + 12))  # first cell, below the header
             self.assertTrue(red > 240 and green < 15 and blue < 15)
         self.assertIn(self.sent_id, " ".join(p.get("text", "") for p in parts))
         self.assertNotIn(str(self.sticker), str(parts))
