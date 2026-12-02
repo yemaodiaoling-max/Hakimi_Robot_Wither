@@ -27,6 +27,10 @@ RUNTIME_NAME = "dsh_fallback_runtime"
 SUPPORTED_VERSION = "0.1.5-rc.2"
 MAX_PROMPT_BYTES = 48 * 1024
 MAX_PROMPT_CHARS = 24000
+# Attached image ids: the short media codes from hakimi.core.media_codes (4 or 6
+# characters), R1 for a recalled sticker, and the legacy I1-I8.
+_CODE_FIRST, _CODE_REST = "a-hj-km-np-tv-z", "0-9a-hj-km-np-tv-z"
+IMAGE_ID = re.compile(rf"I[1-8]|R1|[{_CODE_FIRST}][{_CODE_REST}]{{3}}(?:[{_CODE_REST}]{{2}})?")
 MAX_OUTPUT_BYTES = 64 * 1024
 TIMEOUT_SECONDS = 90
 RUN_LOCK = threading.Lock()
@@ -241,7 +245,7 @@ def prepare_runtime(base, installation, provider, *, images=None):
                 raise ValueError()
             for image in images:
                 if (not isinstance(image, dict) or image.get("media_type") != "image/jpeg"
-                        or not re.fullmatch(r"I[1-8]|R1", image.get("id", ""))
+                        or not IMAGE_ID.fullmatch(str(image.get("id", "")))
                         or not isinstance(image.get("data"), str) or len(image["data"]) > 700000
                         or len(base64.b64decode(image["data"], validate=True)) > 524288):
                     raise ValueError()

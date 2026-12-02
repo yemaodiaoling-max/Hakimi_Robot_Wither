@@ -8,6 +8,7 @@ from hakimi import persona
 from hakimi.models import aux_config, gateway_text
 from hakimi.models.fallback_runner import (
     BASE_DIR,
+    IMAGE_ID,
     MAX_PROMPT_BYTES,
     MAX_PROMPT_CHARS,
     FallbackError,
@@ -23,7 +24,7 @@ def _validate_images(images) -> list[dict]:
         raise FallbackError("FALLBACK_IMAGES_INVALID")
     for image in images:
         if (not isinstance(image, dict) or image.get("media_type") != "image/jpeg"
-                or not re.fullmatch(r"I[1-8]|R1", str(image.get("id", "")))
+                or not IMAGE_ID.fullmatch(str(image.get("id", "")))
                 or not isinstance(image.get("data"), str) or len(image["data"]) > 700000):
             raise FallbackError("FALLBACK_IMAGES_INVALID")
         try:
