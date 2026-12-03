@@ -44,6 +44,8 @@ def try_official_claim(base, now=None):
         except Exception:
             coordinator.report_failure(claim["token"], "prompt_render_error")
             raise
+        if not coordinator.mark_dispatched(claim["token"]):
+            return None  # Replaced by a newer message from the same author.
         (runtime / "state/pending_trigger.json").unlink(missing_ok=True)
         return prompt
     except (OSError, ValueError):

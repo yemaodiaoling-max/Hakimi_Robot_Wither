@@ -102,6 +102,34 @@ def _is_followup(old, new, old_sources, sources):
     return author is not None and author == _followup_author(new, sources)
 
 
+def undispatched(state):
+    """True while a turn's request has not reached the main conversation model."""
+    if not isinstance(state, dict) or state.get('reply_id') or state.get('reply_intent'):
+        return False
+    return (state.get('status') == 'queued'
+            or (state.get('status') in ('primary_active', 'fallback_active') and bool(state.get('dispatch_pending'))))
+
+
+def author_of(payload):
+    """The single QQ author of a turn's reply sources, or None."""
+    if not isinstance(payload, dict):
+        return None
+    sources = _reply_sources(payload)
+    return _followup_author(payload, sources) if sources else None
+
+
+def _same_author_merge(old, new, old_sources, sources):
+    """Before dispatch, any newer directed message from the same author may join the turn."""
+    session = old.get('session_key')
+    if (not session or session != new.get('session_key')
+            or old.get('internal_review') or old.get('is_proactive') or old.get('cold_topic_request')
+            or not str(new.get('wake_mode', '')).startswith('即时唤醒')
+            or not old_sources or not old_sources < sources):
+        return False
+    author = _followup_author(old, old_sources)
+    return author is not None and author == _followup_author(new, sources)
+
+
 class CoordinatorError(RuntimeError):
     pass
 
@@ -149,6 +177,40 @@ class TurnCoordinator:
     def any_lane_active(self):
         from hakimi.chat.turn_lanes import ACTIVE
         return any(state.get('status') in ACTIVE for state in self.snapshots())
+
+    def author_turn(self, session, author):
+        """Whether this author's latest turn in the session is still open or only just replied."""
+        from hakimi.chat.turn_lanes import ACTIVE
+        busy, replied_at = None, None
+        for lane in self.lane_ids():
+            state = self.for_lane(lane).snapshot()
+            payload = state.get('payload') if isinstance(state.get('payload'), dict) else {}
+            if payload.get('session_key') != session or author_of(payload) != str(author):
+                continue
+            if state.get('status') in ACTIVE and not state.get('reply_id'):
+                busy = {'trigger_id': state.get('trigger_id'), 'conversation_lane': lane,
+                        'undispatched': undispatched(state)}
+            elif state.get('reply_id'):
+                at = state.get('reply_committed_at') or state.get('completed_at')
+                if isinstance(at, (int, float)):
+                    replied_at = max(replied_at or 0, at)
+        return {'busy': busy, 'replied_at': replied_at}
+
+    def mark_dispatched(self, token):
+        """Close the merge window just before the first main-model request is sent.
+
+        Returns False when the owner no longer holds the turn (for example a
+        newer message from the same author replaced it); the caller must not
+        send anything then.
+        """
+        with self._locked():
+            state = self._load_ready()
+            if not self._matches(state, token):
+                return False
+            if state.pop('dispatch_pending', None):
+                state['model_dispatched_at'] = self.clock()
+                self._save(state)
+            return True
 
     def was_superseded(self, trigger_id):
         if not trigger_id:
@@ -813,7 +875,11 @@ class TurnCoordinator:
                     return rejected
                 old = state['payload']
                 payload['conversation_lane'] = lane
-                if not _is_followup(old, payload, _reply_sources(old), _reply_sources(payload)):
+                old_sources, sources = _reply_sources(old), _reply_sources(payload)
+                # A dispatched request is only withdrawn for a recognised
+                # follow-up; before dispatch the same author's message always merges.
+                if not (_is_followup(old, payload, old_sources, sources)
+                        or (undispatched(state) and _same_author_merge(old, payload, old_sources, sources))):
                     return rejected
                 result = target._publish_locked(payload, state, replacing=True)
                 if result.get('accepted'):
@@ -860,6 +926,18 @@ class TurnCoordinator:
                     return {'accepted': False, 'reason': 'busy'}
             if not replacing and state.get('reply_id'):
                 answered.update(_reply_sources(state.get('payload', {})))
+            author = None if replacing else author_of(payload)
+            if author:
+                # One open turn per author and session: a parallel lane would
+                # answer the same request again without seeing the first reply.
+                for peer in siblings:
+                    prior = peer._poll_hint()
+                    old = prior.get('payload') if isinstance(prior.get('payload'), dict) else {}
+                    if (prior.get('status') in ('queued', 'primary_active', 'fallback_active')
+                            and not prior.get('reply_id')
+                            and old.get('session_key') == payload.get('session_key')
+                            and author_of(old) == author):
+                        return {'accepted': False, 'reason': 'author_busy'}
             if replacing and sources & answered:
                 return {'accepted': False, 'reason': 'source_already_answered'}
             if sources <= answered:
@@ -976,7 +1054,11 @@ class TurnCoordinator:
                     primary_until = max(now + 1, expires_at - self.fallback_timeout_seconds)
                 hard_deadline = min(now + policy["hard_seconds"], primary_until, expires_at)
             state.pop("takeover_suspected_at", None)
+            state.pop("model_dispatched_at", None)
+            # Context and prompt preparation still happen before the model
+            # request; mark_dispatched closes the same-author merge window.
             state.update(status="primary_active", provider="gemini", owner_token=uuid.uuid4().hex,
+                         dispatch_pending=True,
                          claimed_at=now, deadline=hard_deadline, primary_policy=policy,
                          primary_last_progress_at=now,
                          primary_idle_deadline=min(now + policy["idle_seconds"], hard_deadline))
@@ -1099,7 +1181,9 @@ class TurnCoordinator:
             state.pop("failure", None)
             previous_primary_token = state.get("owner_token") if state.get("provider")=="gemini" else None
             state.pop('selected_mention', None)
+            state.pop('model_dispatched_at', None)
             state.update(status="fallback_active", provider="dsh", owner_token=uuid.uuid4().hex,
+                         dispatch_pending=True,
                          claimed_at=now, takeover_reason=reason,
                          deadline=min(now + self.fallback_timeout_seconds, state["expires_at"]))
             self._save(state)

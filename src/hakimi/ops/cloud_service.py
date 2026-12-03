@@ -250,6 +250,10 @@ def _agent_lane():
             if not review and coordinator.was_superseded(claim['trigger_id']):
                 continue
             activate_context(claim['payload'],RUNTIME,claim=claim)
+            # Until here a newer message from the same author may still replace
+            # this turn; afterwards the request belongs to the model.
+            if not coordinator.mark_dispatched(claim['token']):
+                continue
             result=generate(prompt,coordinator,claim)
             if not review and coordinator.was_superseded(claim['trigger_id']):
                 continue

@@ -433,7 +433,9 @@ def build_context(data, base=BASE_DIR, now=None, *, self_history_snapshot=None):
     if protected:
         context["pending_explicit_question_ids"] = sorted(protected)
     if len(followups) > 1:
-        context["followup_guidance"] = "同一位用户连续补充了同一个请求。按时间顺序合起来回答一次，用户后来的更正优先。"
+        context["followup_guidance"] = "同一位用户在你回复前连续发了几条消息。按时间顺序合起来回答一次，后来的补充或更正优先；其中若有几个不同的问题，在这一条回复里依次回答。"
+    if data.get("after_own_reply"):
+        context["after_own_reply_guidance"] = "这位用户发这条消息时，你对TA上一轮的回复还没送达（见最近的SELF发言）。不要把那次回复的内容再说一遍；只回应新增的部分，若新消息已被那次回复覆盖或只是附和，可以不回复。"
     feeding = feeding_context(session, original_messages, target, base)
     if feeding:
         context["feeding"] = feeding

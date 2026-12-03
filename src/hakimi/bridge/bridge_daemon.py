@@ -813,6 +813,74 @@ def unanswered_directed(session_key, user_id, cfg, source_id=None):
     return pending
 
 
+AUTHOR_DELIVERY_WAIT = 20
+
+
+def pending_dispatch(prior, cfg):
+    """True while the prior turn has not reached the main conversation model."""
+    if not prior.get("trigger_id"):
+        return any(item is prior for item in engine.trigger_queue)
+    from hakimi.bridge.turn_coordinator import undispatched
+    state = coordinator_for(BASE_DIR, cfg).for_lane(prior.get("conversation_lane", "")).snapshot()
+    return state.get("trigger_id") == prior["trigger_id"] and undispatched(state)
+
+
+def undispatched_author_turn(session_key, user_id, cfg):
+    """A published turn whose sources are all this author's and which is not yet dispatched.
+
+    Covers turns the directed table does not track, such as a listening-window
+    reply, so a new direct message can still join it instead of racing it.
+    """
+    from hakimi.bridge.turn_coordinator import author_of, undispatched
+    coordinator = coordinator_for(BASE_DIR, cfg)
+    status = getattr(coordinator, "author_turn", None)
+    busy = status(session_key, user_id)["busy"] if status else None
+    if not busy or not busy["undispatched"]:
+        return None
+    state = coordinator.for_lane(busy["conversation_lane"]).snapshot()
+    payload = state.get("payload") or {}
+    if (state.get("trigger_id") != busy["trigger_id"] or not undispatched(state)
+            or author_of(payload) != str(user_id)):
+        return None
+    ids = [str(mid) for mid in payload.get("pending_explicit_question_ids") or ()]
+    if not ids:
+        window = payload.get("listening_window") if isinstance(payload.get("listening_window"), dict) else {}
+        ids = [str(mid) for mid in window.get("selected_message_ids") or ()] or [str(payload.get("reply_target_message_id", ""))]
+    by_id = {str(row.get("message_id")): row for row in payload.get("recent_context_messages", ())
+             if isinstance(row, dict) and row.get("session_key", session_key) == session_key}
+    rows = [dict(by_id[mid], session_key=session_key) for mid in ids if mid in by_id]
+    if (len(rows) != len(ids) or len(rows) >= MAX_FOLLOWUP_SOURCES
+            or any(type(row.get("received_at")) not in (int, float) for row in rows)):
+        return None
+    rows.sort(key=lambda row: row["received_at"])
+    return {"session_key": session_key, "direct_messages": rows,
+            "trigger_id": state["trigger_id"], "conversation_lane": busy["conversation_lane"]}
+
+
+def author_waiting(item, coordinator, now=None):
+    """Hold a directed turn while the same author's previous turn is still being answered.
+
+    Once that reply is committed, wait briefly for delivery so the new turn's
+    prompt can see what was just said.
+    """
+    if not item.get("directed_turn") or item.get("replace_trigger_id"):
+        return False
+    status = getattr(coordinator, "author_turn", None)
+    if status is None:
+        return False
+    status = status(item["session_key"], str(item["direct_messages"][-1]["user_id"]))
+    replied = status.get("replied_at")
+    waiting = bool(status["busy"]) or bool(
+        replied and (now or time.time()) - replied < AUTHOR_DELIVERY_WAIT and delivery_in_progress())
+    if waiting:
+        # This message arrived before the previous answer reached the author.
+        item["after_own_reply"] = True
+    elif item.get("after_own_reply") and not (
+            replied and replied >= item["direct_messages"][0]["received_at"] - 5):
+        item.pop("after_own_reply")  # The open turn ended without replying.
+    return waiting
+
+
 def enqueue_directed(session_key, row, score, reasons, cfg, prior=None):
     """Keep independent directed turns queued and append a follow-up to its source."""
     if prior is not None and not prior.get("trigger_id"):
@@ -971,13 +1039,19 @@ def flush_trigger_queue_if_waiting(entry=None):
     if not engine.trigger_queue:
         return
     cfg = load_config()
+    coordinator = coordinator_for(BASE_DIR, cfg)
     if entry is None:
-        entry = next((item for item in engine.trigger_queue if item.get("replace_trigger_id")),
-                     engine.trigger_queue[0])
+        entry = next((item for item in engine.trigger_queue if item.get("replace_trigger_id")), None)
+        if entry is None:
+            # Skip past an author whose previous turn is still open, without
+            # blocking other sessions or authors behind it.
+            entry = next((item for item in engine.trigger_queue
+                          if not author_waiting(item, coordinator)), None)
+            if entry is None:
+                return
     replace_trigger_id = entry.get("replace_trigger_id")
     if not replace_trigger_id and not WAITING_FLAG.exists() and not cfg.get("fallback", {}).get("enabled", False):
         return
-    coordinator = coordinator_for(BASE_DIR, cfg)
     from hakimi.chat.message_lifecycle import entry as audit_entry
     session_key = entry["session_key"]
     mode = entry["mode"]
@@ -1216,6 +1290,8 @@ def flush_trigger_queue_if_waiting(entry=None):
         trigger_payload["pending_explicit_question_ids"] = [str(row["message_id"]) for row in anchors]
         if entry.get("directed_turn") and len(anchors) > 1:
             trigger_payload["merged_followup"] = True
+        if entry.get("after_own_reply"):
+            trigger_payload["after_own_reply"] = True
     if listening:
         trigger_payload["listening_window"] = listening
     if mode in ('被@后监听窗口', '相关话题续聊'):
@@ -1471,7 +1547,15 @@ async def process_incoming_event(event: dict):
         # voice transcripts in the existing voice store.
         if not event.get("_voice_ref"):
             row = dict(row, followup_text=followup_text(raw_text))
-        if not followup or len(prior["direct_messages"]) >= MAX_FOLLOWUP_SOURCES:
+        if (prior is None and instant_wake and addressed
+                and all(target == self_id for target in re.findall(r"\[CQ:at,qq=([^,\]]+)\]", raw_text))):
+            # A turn the directed table does not track (e.g. a listening-window
+            # reply to this author) can still absorb the message before dispatch.
+            prior = undispatched_author_turn(session_key, user_id, cfg)
+        # Until the request reaches the main model, any further message from
+        # the same author joins it; afterwards only a recognised follow-up does.
+        merge = prior is not None and (followup or pending_dispatch(prior, cfg))
+        if not merge or len(prior["direct_messages"]) >= MAX_FOLLOWUP_SOURCES:
             prior = None
         enqueue_directed(session_key, row, score, reasons, cfg, prior)
     elif instant_wake and addressed and row is None:

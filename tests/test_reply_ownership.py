@@ -14,11 +14,12 @@ class ReplyOwnership(unittest.TestCase):
         self.now = 1000
         self.c = TurnCoordinator(self.base, clock=lambda:self.now)
 
-    def payload(self, mid, *, mode='即时唤醒(被@/私聊)', context=(), session='group:123'):
+    def payload(self, mid, *, mode='即时唤醒(被@/私聊)', context=(), session='group:123', user='8', context_user=None):
         return dict(session_key=session, wake_mode=mode, created_at=self.now,
                     reply_target_message_id=str(mid),
-                    recent_context_messages=[dict(session_key=session, user_id='8', message_id=str(i),
-                        text='test',received_at=self.now) for i in (*context,mid)])
+                    recent_context_messages=[dict(session_key=session, user_id=context_user or user, message_id=str(i),
+                        text='test',received_at=self.now) for i in context]
+                    +[dict(session_key=session, user_id=user, message_id=str(mid), text='test', received_at=self.now)])
 
     def start(self, payload):
         result=self.c.publish(payload)
@@ -38,10 +39,10 @@ class ReplyOwnership(unittest.TestCase):
         self.assertEqual(len((self.base/'state/outbox.jsonl').read_text().splitlines()),1)
 
     def test_real_overlap_new_at_closes_old_automatic_only_after_commit(self):
-        p=self.payload(10,mode='被@后监听窗口')
+        p=self.payload(10,mode='被@后监听窗口',user='7')
         old,claim=self.start(p)
         self.now+=5
-        new,latest=self.start(self.payload(11,context=(10,)))
+        new,latest=self.start(self.payload(11,context=(10,),context_user='7'))
         self.assertTrue(old.check_token(claim['token'],'gemini'))
         self.assertTrue(self.reply(new,latest)['accepted'])
         self.assertTrue(old.was_superseded(claim['trigger_id']))
@@ -49,16 +50,16 @@ class ReplyOwnership(unittest.TestCase):
         self.assertEqual(old.snapshot()['outcome'],'superseded')
 
     def test_failed_new_at_does_not_cancel_older_turn(self):
-        old,claim=self.start(self.payload(10,mode='相关话题续聊'))
+        old,claim=self.start(self.payload(10,mode='相关话题续聊',user='7'))
         self.now+=5
-        new,latest=self.start(self.payload(11,context=(10,)))
+        new,latest=self.start(self.payload(11,context=(10,),context_user='7'))
         new.complete(latest['token'],'fallback_error')
         self.assertTrue(self.reply(old,claim)['accepted'])
 
     def test_interrupted_new_reply_commit_is_recovered_before_older_submission(self):
-        old,claim=self.start(self.payload(10,mode='被@后监听窗口'))
+        old,claim=self.start(self.payload(10,mode='被@后监听窗口',user='7'))
         self.now+=5
-        new,latest=self.start(self.payload(11,context=(10,)))
+        new,latest=self.start(self.payload(11,context=(10,),context_user='7'))
         with patch.object(new,'_reply_committed',side_effect=OSError('simulated interruption')):
             with self.assertRaises(OSError):self.reply(new,latest)
         self.assertFalse(self.reply(old,claim)['accepted'])
@@ -66,16 +67,26 @@ class ReplyOwnership(unittest.TestCase):
         self.assertEqual(len((self.base/'state/outbox.jsonl').read_text().splitlines()),1)
 
     def test_distinct_direct_questions_and_foreign_groups_remain_independent(self):
-        for session in ('group:123','group:456'):
-            with self.subTest(session=session):
+        # Another group, or another member, still gets a parallel turn.
+        for session, user in (('group:456','8'), ('group:123','9')):
+            with self.subTest(session=session, user=user):
                 old,claim=self.start(self.payload(20))
                 self.now+=5
-                new,latest=self.start(self.payload(21,context=(20,),session=session))
+                new,latest=self.start(self.payload(21,context=(20,),session=session,user=user,context_user='8'))
                 self.assertTrue(self.reply(new,latest)['accepted'])
                 self.assertTrue(self.reply(old,claim)['accepted'])
                 self.now+=10
                 # Use new inbound IDs next iteration.
                 self.setUp()
+
+    def test_same_member_waits_for_their_open_turn(self):
+        old,claim=self.start(self.payload(20))
+        self.now+=5
+        later=self.payload(21,context=(20,))
+        self.assertEqual(self.c.publish(later)['reason'],'author_busy')
+        self.assertTrue(self.reply(old,claim)['accepted'])
+        new,latest=self.start(later)
+        self.assertTrue(self.reply(new,latest)['accepted'])
 
     def test_restart_and_lane_reuse_keep_source_identity_and_operator_replay(self):
         owner,claim=self.start(self.payload(10))

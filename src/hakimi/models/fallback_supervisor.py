@@ -181,8 +181,15 @@ async def fallback_loop(load_config, base=BASE_DIR, runner=None):
                             status["last_image_count"] = len(claim["_images"])
                             can_consult = (help_settings(base)["enabled"] and worker_healthy(base)
                                            and can_call(status, settings, claim))
-                            result = await generate(fallback_prompt(claim["payload"], base, allow_consult=can_consult,
-                                                                   images=claim["_images"]), claim, fb_cfg=fb_cfg)
+                            prompt = fallback_prompt(claim["payload"], base, allow_consult=can_consult,
+                                                     images=claim["_images"])
+                            # A newer message from the same author may have
+                            # replaced the turn while it was being prepared.
+                            if not await asyncio.to_thread(coordinator.mark_dispatched, claim["token"]):
+                                status.update(state='superseded', consecutive_errors=0, last_finished_at=time.time())
+                                _save_status(base, status)
+                                continue
+                            result = await generate(prompt, claim, fb_cfg=fb_cfg)
                             if result["action"] == "consult":
                                 result = await resolve_consultation(result, claim, coordinator, base, generate, status, settings)
                             from hakimi.models.dsh_tools import resolve_tools

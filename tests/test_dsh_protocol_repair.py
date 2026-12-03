@@ -32,6 +32,7 @@ class Loop(unittest.IsolatedAsyncioTestCase):
                 def for_lane(self,l):return self
                 def claim_fallback(self):return claim if not calls else None
                 def enable_post_reply(self,t):pass
+                def mark_dispatched(self,t):return True
                 def check_token(self,*a):return healthy
                 def complete(self,*a,**kw):done.set();return True
             def runner(prompt,base):

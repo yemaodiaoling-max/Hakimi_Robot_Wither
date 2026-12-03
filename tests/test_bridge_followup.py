@@ -174,9 +174,11 @@ class BridgeFollowupTests(unittest.TestCase):
         self.assertEqual(observed, [("日本如何？", "那里也一样吗？"),
                                    ("日本如何？\n那里也一样吗？", "那里也一样吗？"),
                                    ("日本如何？\n那里也一样吗？\n那里也一样吗？", "另外问，韩国的首都是什么？"),
-                                   ("日本如何？\n那里也一样吗？\n那里也一样吗？", "那里也一样吗？")])
+                                   ("日本如何？\n那里也一样吗？\n那里也一样吗？\n另外问，韩国的首都是什么？",
+                                    "那里也一样吗？")])
+        # Nothing was dispatched yet, so the independent question joins the same reply.
         self.assertEqual([[r["message_id"] for r in e["direct_messages"]]
-                          for e in self.bridge.engine.trigger_queue], [["2", "6", "7", "11"], ["8"]])
+                          for e in self.bridge.engine.trigger_queue], [["2", "6", "7", "8", "11"]])
 
     @unittest.skipUnless(importlib.util.find_spec("hakimi.bridge._followup_rules"), "optional C++ module")
     def test_real_native_ingress_supersedes_an_owned_turn_and_preserves_independent_turns(self):

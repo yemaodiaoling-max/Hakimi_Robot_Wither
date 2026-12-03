@@ -46,6 +46,8 @@ def main():
                     except Exception:
                         coordinator.report_failure(claim["token"], "prompt_render_error")
                         raise
+                    if not coordinator.mark_dispatched(claim["token"]):
+                        continue  # Replaced by a newer message from the same author.
                     WAITING_FLAG.unlink(missing_ok=True)
                     PENDING_TRIGGER.unlink(missing_ok=True)
                     print(prompt)

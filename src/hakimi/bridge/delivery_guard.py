@@ -35,6 +35,33 @@ def content_fingerprint(session_key, text):
     return hashlib.sha256((session_key + "\0" + normalized).encode("utf-8")).hexdigest()
 
 
+NEAR_DUPLICATE_SECONDS = 120
+NEAR_DUPLICATE_SIMILARITY = 0.45
+NEAR_DUPLICATE_MIN_CHARS = 8
+
+
+def reply_signature(segments):
+    """Hashed character bigrams of a reply's text; None for short replies or attachments.
+
+    Only hashes are kept in the checkpoint, never the reply text itself.
+    """
+    if not isinstance(segments, list) or any(
+            not isinstance(text, str) or "[CQ:file" in text or "[CQ:image" in text for text in segments):
+        return None
+    text = re.sub(r"\[CQ:[^\]]*\]", "", "".join(segments))
+    text = re.sub(r"[\W_]+", "", text)
+    if len(text) < NEAR_DUPLICATE_MIN_CHARS:
+        return None
+    grams = {text[index:index + 2] for index in range(len(text) - 1)}
+    return sorted({int.from_bytes(hashlib.blake2s(gram.encode("utf-8"), digest_size=4).digest(), "big")
+                   for gram in grams})
+
+
+def _similarity(first, second):
+    first, second = set(first), set(second)
+    return len(first & second) / len(first | second) if first and second else 0.0
+
+
 def _attempt_scope(pending):
     session = pending['session_key']
     if session.startswith('private:'):
@@ -173,6 +200,7 @@ class DeliveryGuard:
             "created_at": min(created_at, self.clock()), "next_segment": 0,
             "inflight": False, "is_proactive": bool(record.get("is_proactive", False)),
             "reply_target_id": str(record.get('reply_target_id') or ''),
+            "reply_user_id": str(record.get('reply_user_id') or ''),
             "rendered_math": bool(record.get('rendered_math', False)),
             "interaction": record.get('interaction'), "provider": record.get('provider'),
         }
@@ -220,6 +248,9 @@ class DeliveryGuard:
         if any(a["fingerprint"] == fingerprint and now - a["at"] < self.policy["duplicate_window_seconds"] for a in attempts):
             self._complete("duplicate_content")
             return None
+        if self._near_duplicate(pending, now):
+            self._complete("near_duplicate")
+            return None
         if key == 'private_attempts':
             return session, text
         # Checkpoints from before private delivery was separated can contain both.
@@ -232,10 +263,41 @@ class DeliveryGuard:
             return None
         return session, text
 
+    def _near_duplicate(self, pending, now):
+        """A second turn re-telling what was just said to the same person.
+
+        Compares whole replies of different turns in one session within a short
+        window; proactive, rendered and attachment replies are never dropped.
+        """
+        if pending["next_segment"] != 0 or pending.get("is_proactive") or pending.get("rendered_math"):
+            return False
+        signature = reply_signature(pending["segments"])
+        if signature is None:
+            return False
+        user = pending.get("reply_user_id")
+        return any(
+            row["session_key"] == pending["session_key"] and 0 <= now - row["at"] < NEAR_DUPLICATE_SECONDS
+            and row.get("trigger_id") != pending.get("trigger_id")
+            and (not user or not row.get("reply_user_id") or row["reply_user_id"] == user)
+            and _similarity(row["signature"], signature) >= NEAR_DUPLICATE_SIMILARITY
+            for row in self.state.get("recent_replies", []))
+
+    def _remember_reply(self, pending, now):
+        rows = [row for row in self.state.get("recent_replies", [])
+                if 0 <= now - row.get("at", 0) < NEAR_DUPLICATE_SECONDS]
+        signature = reply_signature(pending["segments"])
+        if signature is not None:
+            rows.append({"at": now, "session_key": pending["session_key"],
+                         "trigger_id": pending.get("trigger_id", ""),
+                         "reply_user_id": pending.get("reply_user_id", ""), "signature": signature})
+        self.state["recent_replies"] = rows[-50:]
+
     def begin_attempt(self):
         """Persist BEFORE network I/O so crashes cannot cause an automatic duplicate."""
         pending = self.pending
         now = self.clock()
+        if pending["next_segment"] == 0:
+            self._remember_reply(pending, now)
         text = pending["segments"][pending["next_segment"]]
         pending["inflight"] = True
         retention = max(3600, self.policy["duplicate_window_seconds"], self.policy["session_min_interval_seconds"])
