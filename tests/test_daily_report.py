@@ -280,3 +280,177 @@ class DailyReportTests(unittest.TestCase):
         out_dir = file_delivery.directory('group:300', self.base)
         self.assertEqual(list(out_dir.glob('_daily_report_*')), [])
         store.wait_sent(self.base, res['reply_id'], timeout=1)
+
+
+    def test_v2_bilingual_fun_columns_and_multiple_hakimi_comments_compile_to_2_to_3_pages(self):
+        v2 = {
+            'day': '2026-12-04',
+            'issue': 6,
+            'title': '算力降噪与端侧狂想曲',
+            'subtitle': '重磅模型优化与社区鬼才项目同台亮相',
+            'editors_note': '早安呀！今天把正经突破和极客整活分开摆盘，既看行业风向也看乐子，哈基米把锋利锐评也管够了。',
+            'lead_story': {
+                'tag': '今日头版',
+                'lang': '英文',
+                'headline': '开源推理框架打通端侧长上下文低延迟调度',
+                'source': 'OpenAI News / Google AI Blog',
+                'summary': (
+                    '新发布的推理调度器把长链推理过程中的热点缓存拆分成更细粒度，显著压低首字输出与多轮对话之间的显存峰值。\n\n'
+                    '这意味着过去必须上工作站的复杂编码代理流程，现在单张消费级显卡就能稳定跑通日常任务。'
+                ),
+                'takeaway': '模型参数卷到头之后，真正的甜点红利都藏在显存调度与系统工程里；谁先把本地延迟打下来，谁就先拿到桌面端入口。',
+            },
+            'ai_frontiers': [
+                {
+                    'tag': '模型',
+                    'lang': '中文',
+                    'headline': '轻量级推理模型公布全链路后训练数据集与消融细节',
+                    'source': '量子位',
+                    'body': '研究团队公开了合成推理题库筛选流程与失败样本配比策略，小尺寸权重在数学与代码纠错上的稳定性明显提高。',
+                    'comment': '把踩坑失败样本也坦诚开源，比光放一张刷榜柱状图靠谱得多。',
+                },
+                {
+                    'tag': 'Agent',
+                    'lang': '英文',
+                    'headline': '多工具沙箱基准新增并发冲突与状态回滚测试',
+                    'source': 'TechCrunch AI',
+                    'body': '新版评测集不再只看单步函数调用是否拼对参数，而是考察工具超时、文件锁冲突后的自我恢复能力。',
+                    'comment': '能写出漂亮初稿不稀奇，搞砸半截还能自己擦屁股的 Agent 才敢放进生产。',
+                },
+                {
+                    'tag': '开源AI',
+                    'lang': '英文',
+                    'headline': '跨平台视觉编码器发布量化内核，树莓派可跑实时理解',
+                    'source': 'Hugging Face Blog',
+                    'body': '新版卷积注意力混合架构省掉了冗余投影层，在低功耗嵌入式芯片上维持可接受的视频帧吞吐。',
+                    'comment': '硬件买不起新卡的时候，写内核的大神永远是最帅的救火队长。',
+                },
+            ],
+            'fun_picks': [
+                {
+                    'tag': '极客玩具',
+                    'lang': '英文',
+                    'headline': '开发者把旧电子墨水价签改造成终端实时监控副屏',
+                    'source': 'Hacker News',
+                    'body': '作者逆向了超市过期蓝牙价签的刷新指令，只用十几行脚本就把服务器负载和构建状态刷上桌面小屏，续航按月算。',
+                    'comment': '功耗低到电池先老化都不一定没电，这才是极客该有的浪漫。',
+                },
+                {
+                    'tag': '奇趣科学',
+                    'lang': '中文',
+                    'headline': '无水条件下休眠三十年的缓步动物复活机制迎来新解释',
+                    'source': 'Solidot 奇客',
+                    'body': '实验观测到这类微小生物在彻底脱水时会在细胞内搭建类似玻璃支架的无定形蛋白网络，从而锁死脆性结构。',
+                    'comment': '本喵连午觉被吵醒都要哼两声，人家直接睡三十年再重启，服气。',
+                },
+                {
+                    'tag': '硬核折腾',
+                    'lang': '中文',
+                    'headline': '程序员用纯 CSS 与字体连字机制手搓微型交互谜题游戏',
+                    'source': '少数派',
+                    'body': '整套状态机不靠一行脚本，全凭复选框伪类选择器与布局切换驱动，在老旧浏览器里也能丝滑通关。',
+                    'comment': '虽然没人会这么写需求，但看完就想给他颁一个文艺复兴整活奖。',
+                },
+            ],
+            'paper_spotlight': {
+                'title': '为什么更长的思考链有时反而让小模型绕进死胡同',
+                'source': 'arXiv cs.CL',
+                'problem': '过长的自我验证常让小模型陷入无止境复读与过度怀疑，耗时翻倍却降低准确率。',
+                'method': '通过检测思维链中间状态的熵值拐点，提前识别空转循环并及时收束出最终答案。',
+                'value': '替本地端侧推理省下大量无效废话，思考长度终于不再等于电费账单长度。',
+                'comment': '说白了就是别让猫在猫抓板面前空转咬尾巴，想明白了就赶紧出爪。',
+            },
+            'quick_bytes': [
+                {'headline': '浏览器扩展开放本地 WASM 音频降噪测试', 'source': 'Lobsters', 'lang': '英', 'note': '纯离线处理会议麦克风电流麦，不开云端也够干净。'},
+                {'headline': '开源终端复用器支持原生图像协议透传', 'source': '阮一峰博客', 'lang': '中', 'note': 'SSH 里直接预览实验曲线不用再切窗口了，真香。'},
+                {'headline': '数学科普刊物整理非周期密铺新反例集合', 'source': 'Quanta Magazine', 'lang': '英', 'note': '几何直觉又被反例敲打了一次，看着像魔术但全是证明。'},
+                {'headline': '桌面开源笔记工具上线纯文本双向图谱索引', 'source': '爱范儿', 'lang': '中', 'note': '终于不强迫把笔记锁进私有数据库，迁走毫无负担。'},
+            ],
+            'closing_note': '今天的重磅消息都在拼“把算力按进日常桌面的成本”，而好玩项目永远在证明“限制越狠、脑洞越疯”。以上内容取自中英文公开科技源与社区讨论，细节仍以一手发布为准。',
+        }
+
+        saved = store.save_report(self.base, '2026-12-04', v2, 'antigravity/gemini-4-neon-medium')
+        self.assertGreaterEqual(saved['pdf_pages'], 2)
+        self.assertLessEqual(saved['pdf_pages'], 3)
+        tex_text = Path(saved['tex_path']).read_text(encoding='utf-8')
+        self.assertIn('重磅要闻', tex_text)
+        self.assertIn('趣味奇观', tex_text)
+        self.assertIn('哈基米总评', tex_text)
+        self.assertGreaterEqual(tex_text.count('哈基米锐评'), 7)
+
+        read_back = store.read_report(self.base, '2026-12-04')
+        self.assertIn('把踩坑失败样本也坦诚开源', read_back['text'])
+        self.assertIn('功耗低到电池先老化', read_back['text'])
+
+        with pymupdf.open(saved['pdf_path']) as doc:
+            self.assertEqual(len(doc), saved['pdf_pages'])
+            rect = doc[0].rect
+            self.assertAlmostEqual(rect.width, 595.28, delta=3.0)
+            self.assertAlmostEqual(rect.height, 841.89, delta=3.0)
+            for page in doc:
+                self.assertLessEqual(len(page.get_text().strip()), 1200)
+
+        # Political content inside comment or fun_picks must be caught by filter
+        bad = json.loads(json.dumps(v2))
+        bad['fun_picks'][0]['comment'] = '这波纯粹是总统大选与国会制裁博弈。'
+        bad['fun_picks'].pop(1)
+        _, ok_bad = job._sanitize_or_check_report(bad)
+        self.assertFalse(ok_bad)
+
+    def test_collect_news_balances_bilingual_buckets_and_filters_wire_noise(self):
+        now = 1_796_200_000.0
+        fresh = now - 3600
+
+        def fake_fetch(spec):
+            name, _, category, lang, bucket = spec
+            if name == 'IT之家':
+                return [
+                    {'source': 'IT之家', 'category': category, 'lang': 'zh', 'bucket': 'important', 'title': '某新款手机官图发布与外观配色预售价曝光', 'summary': '限时优惠到手价 2999 元。', 'url': 'https://it.example/noise1', 'published_at': '', '_ts': fresh, '_rank': 0},
+                    {'source': 'IT之家', 'category': category, 'lang': 'zh', 'bucket': 'important', 'title': '某新势力旗舰座舱与线控底盘开启预售', 'summary': '补贴后起售价公布。', 'url': 'https://it.example/noise2', 'published_at': '', '_ts': fresh, '_rank': 0},
+                    {'source': 'IT之家', 'category': category, 'lang': 'zh', 'bucket': 'important', 'title': '国产开源编译器优化 RISC-V 向量算子延迟', 'summary': '核心算子性能提升显著。', 'url': 'https://it.example/real1', 'published_at': '', '_ts': fresh, '_rank': 0},
+                    {'source': 'IT之家', 'category': category, 'lang': 'zh', 'bucket': 'important', 'title': '新版开源内核驱动降低 NVMe 尾延迟', 'summary': '存储吞吐改善。', 'url': 'https://it.example/real2', 'published_at': '', '_ts': fresh, '_rank': 0},
+                    {'source': 'IT之家', 'category': category, 'lang': 'zh', 'bucket': 'important', 'title': '第三条普通硬件补丁消息', 'summary': '用于测试上限截断。', 'url': 'https://it.example/real3', 'published_at': '', '_ts': fresh, '_rank': 0},
+                ]
+            if name == '量子位':
+                return [{'source': name, 'category': category, 'lang': 'zh', 'bucket': 'important', 'title': '开源推理框架发布新特性', 'summary': '长上下文吞吐翻倍。', 'url': 'https://q.example/1', 'published_at': '', '_ts': fresh, '_rank': 0}]
+            if name == 'Solidot 奇客':
+                return [{'source': name, 'category': category, 'lang': 'zh', 'bucket': 'fun', 'title': '爱好者用电子墨水屏打造十年待机日历', 'summary': '低功耗极客实验。', 'url': 'https://s.example/1', 'published_at': '', '_ts': fresh, '_rank': 0}]
+            if name == 'OpenAI News':
+                return [{'source': name, 'category': category, 'lang': 'en', 'bucket': 'important', 'title': 'Measuring Agent Recovery in Sandboxes', 'summary': 'Reliability benchmark update.', 'url': 'https://oa.example/1', 'published_at': '', '_ts': fresh, '_rank': 0}]
+            if name == 'arXiv cs.AI':
+                return [{'source': name, 'category': category, 'lang': 'en', 'bucket': 'paper', 'title': 'Adaptive KV Cache Pruning for Long Reasoning', 'summary': 'Saves memory.', 'url': 'https://ax.example/1', 'published_at': '', '_ts': fresh, '_rank': 0}]
+            return []
+
+        fake_hn = [
+            {'source': 'Hacker News', 'category': '极客社区', 'lang': 'en', 'bucket': 'fun', 'title': 'Running 700B Model on Weird Home Cluster', 'summary': 'Hacker News 热议（450 赞 / 120 评）', 'heat': 'HN 450赞/120评', 'url': 'https://hn.example/1', 'published_at': '', '_ts': fresh, '_rank': 450},
+        ]
+
+        with patch.object(job, '_fetch_one', side_effect=fake_fetch), patch.object(job, '_fetch_hn_top', return_value=fake_hn):
+            picked = job.collect_news(max_items=20, now=now)
+
+        titles = [item['title'] for item in picked]
+        self.assertFalse(any('外观配色' in t or '线控底盘' in t for t in titles))
+        ithome = [item for item in picked if item['source'] == 'IT之家']
+        self.assertLessEqual(len(ithome), 2)
+        langs = {item['lang'] for item in picked}
+        self.assertEqual(langs, {'zh', 'en'})
+        buckets = {item['bucket'] for item in picked}
+        self.assertTrue({'important', 'fun', 'paper'} <= buckets)
+        hn_picked = [item for item in picked if item['source'] == 'Hacker News']
+        self.assertEqual(len(hn_picked), 1)
+        self.assertEqual(hn_picked[0]['heat'], 'HN 450赞/120评')
+
+    def test_complete_report_json_falls_back_from_antigravity_to_gateway(self):
+        from types import SimpleNamespace
+        (self.base / 'antigravity_tasks.json').write_text(json.dumps({'daily_report': 'gemini-4-neon-medium'}), encoding='utf-8')
+        fake_route = SimpleNamespace(enabled=True, model='gemini-4-hydrogen')
+        with (
+            patch('hakimi.models.provider_health.availability', return_value={'mode': 'auto', 'user_paused': False}),
+            patch('hakimi.models.antigravity_tasks.daily_report_text', side_effect=TimeoutError('slow')),
+            patch('hakimi.models.vertex_route.load', return_value=fake_route),
+            patch('hakimi.models.gateway_text.complete_via_gateway', return_value={'text': '{"ok":true}', 'model': 'gemini-4-hydrogen'}) as gw,
+        ):
+            raw, prov = job._complete_report_json(self.base, 'prompt')
+        self.assertEqual(raw, '{"ok":true}')
+        self.assertEqual(prov, 'gateway/gemini-4-hydrogen')
+        self.assertEqual(gw.call_count, 1)

@@ -114,9 +114,18 @@ def _rebuild_catalogue(base):
     os.replace(tmp, target)
 
 
+def _lang_badge(value: object) -> str:
+    text = str(value or '').strip()
+    if not text:
+        return ''
+    short = {'中文': '中', '英文': '英', 'zh': '中', 'en': '英'}.get(text.lower(), text)
+    return f'[{short}] '
+
+
 def render_markdown(report: dict) -> str:
     day = report.get('day', '')
     issue = report.get('issue', 1)
+    has_fun = bool(report.get('fun_picks'))
     lines = [
         f"# 哈基米日报 · 第 {issue} 期（{day}）",
         f"## {report.get('title', '')}",
@@ -128,36 +137,53 @@ def render_markdown(report: dict) -> str:
     ]
     lead = report.get('lead_story') or {}
     lines.extend([
-        f"**[{lead.get('tag', '头版')}] {lead.get('headline', '')}**（来源：{lead.get('source', '')}）",
+        f"{_lang_badge(lead.get('lang'))}**[{lead.get('tag', '头版')}] {lead.get('headline', '')}**（来源：{lead.get('source', '')}）",
         "",
         str(lead.get('summary', '')),
         "",
         f"哈基米锐评：{lead.get('takeaway', '')}",
         "",
-        "### AI 前沿",
+        "### 重磅要闻" if has_fun else "### AI 前沿",
     ])
     for item in report.get('ai_frontiers') or []:
-        lines.append(f"- **[{item.get('tag', 'AI')}] {item.get('headline', '')}**（{item.get('source', '')}）：{item.get('body', '')}")
-    lines.extend(["", "### 科技雷达"])
-    for item in report.get('tech_radar') or []:
-        lines.append(f"- **[{item.get('tag', '科技')}] {item.get('headline', '')}**（{item.get('source', '')}）：{item.get('body', '')}")
+        lines.append(
+            f"- {_lang_badge(item.get('lang'))}**[{item.get('tag', 'AI')}] {item.get('headline', '')}**（{item.get('source', '')}）：{item.get('body', '')}"
+        )
+        if isinstance(item, dict) and str(item.get('comment') or '').strip():
+            lines.append(f"  - 哈基米锐评：{str(item['comment']).strip()}")
+    if has_fun:
+        lines.extend(["", "### 趣味奇观"])
+        secondary_items = report.get('fun_picks') or []
+        default_tag = '趣闻'
+    else:
+        lines.extend(["", "### 科技雷达"])
+        secondary_items = report.get('tech_radar') or []
+        default_tag = '科技'
+    for item in secondary_items:
+        lines.append(
+            f"- {_lang_badge(item.get('lang'))}**[{item.get('tag', default_tag)}] {item.get('headline', '')}**（{item.get('source', '')}）：{item.get('body', '')}"
+        )
+        if isinstance(item, dict) and str(item.get('comment') or '').strip():
+            lines.append(f"  - 哈基米锐评：{str(item['comment']).strip()}")
     paper = report.get('paper_spotlight') or {}
     lines.extend([
         "",
-        "### 论文速读",
+        "### 论文趣读" if has_fun else "### 论文速读",
         f"**{paper.get('title', '')}**（{paper.get('source', '')}）",
         f"- 研究问题：{paper.get('problem', '')}",
         f"- 核心方法：{paper.get('method', '')}",
         f"- 关注价值：{paper.get('value', '')}",
-        "",
-        "### 极速资讯",
     ])
+    if isinstance(paper, dict) and str(paper.get('comment') or '').strip():
+        lines.append(f"- 哈基米锐评：{str(paper['comment']).strip()}")
+    lines.extend(["", "### 双语快讯" if has_fun else "### 极速资讯"])
     for item in report.get('quick_bytes') or []:
         if isinstance(item, dict):
-            lines.append(f"- **{item.get('headline', '')}**（{item.get('source', '')}）：{item.get('note', '')}")
+            lines.append(f"- {_lang_badge(item.get('lang'))}**{item.get('headline', '')}**（{item.get('source', '')}）：{item.get('note', '')}")
         else:
             lines.append(f"- {item}")
-    lines.extend(["", "---", f"猫猫编者记：{report.get('closing_note', '')}", ""])
+    closing_label = "哈基米总评" if has_fun else "猫猫编者记"
+    lines.extend(["", "---", f"{closing_label}：{report.get('closing_note', '')}", ""])
     return '\n'.join(lines)
 
 
@@ -170,10 +196,22 @@ def _validate_report(report: dict):
     lead = report.get('lead_story')
     if not isinstance(lead, dict) or not all(isinstance(lead.get(k), str) and lead[k].strip() for k in ('headline', 'source', 'summary', 'takeaway')):
         raise ValueError('日报缺少今日头版内容')
-    for sec in ('ai_frontiers', 'tech_radar'):
+    ai_items = report.get('ai_frontiers')
+    if not isinstance(ai_items, list) or not ai_items:
+        raise ValueError('日报缺少栏目：ai_frontiers')
+    has_secondary = False
+    for sec in ('fun_picks', 'tech_radar'):
+        if report.get(sec) is not None:
+            items = report[sec]
+            if not isinstance(items, list) or not items:
+                raise ValueError(f'日报缺少栏目：{sec}')
+            has_secondary = True
+    if not has_secondary:
+        raise ValueError('日报缺少栏目：fun_picks')
+    for sec in ('ai_frontiers', 'fun_picks', 'tech_radar'):
         items = report.get(sec)
-        if not isinstance(items, list) or not items:
-            raise ValueError(f'日报缺少栏目：{sec}')
+        if items is None:
+            continue
         for item in items:
             if not isinstance(item, dict) or not all(isinstance(item.get(k), str) and item[k].strip() for k in ('headline', 'source', 'body')):
                 raise ValueError(f'日报条目不完整：{sec}')

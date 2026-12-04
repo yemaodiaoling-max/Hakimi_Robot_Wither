@@ -115,20 +115,32 @@ def _article_blocks(items: list[dict], *, cfg: dict) -> str:
     half_gap = cfg['item_gap']
     for idx, item in enumerate(items):
         tag = _escape(item.get('tag') or '前沿')
+        lang = _escape(item.get('lang') or '')
         headline = _escape(item.get('headline') or '')
         source = _escape(item.get('source') or '')
         body = _paragraphs(item.get('body') or '')
+        comment = _paragraphs(item.get('comment') or '')
         meta = f'{{\\sffamily\\footnotesize\\color{{accent}}\\textbf{{[{tag}]}}}}'
+        lang_part = f' {{\\sffamily\\footnotesize\\color{{inklight}}· {lang}}}' if lang else ''
         src = f' {{\\sffamily\\footnotesize\\color{{inklight}}· {source}}}' if source else ''
+        comment_box = ''
+        if comment:
+            comment_box = (
+                '\n\\par\\vspace{0.3em}\n'
+                r'\begin{tcolorbox}[colback=accentsoft,colframe=accent,leftrule=1.8pt,rightrule=0pt,toprule=0pt,bottomrule=0pt,arc=1mm,left=2.6mm,right=2.6mm,top=1.6mm,bottom=1.6mm,boxsep=0pt]' + '\n'
+                + f'{{\\sffamily\\small\\color{{accent}}\\textbf{{哈基米锐评：}}}}{{\\small\\color{{ink}} {comment}}}\n'
+                + r'\end{tcolorbox}'
+            )
         divider = (
             f'\n\\par\\vspace{{{half_gap}}}{{\\color{{rulegray}}\\hrule height 0.35pt}}\\par\\vspace{{{half_gap}}}'
             if idx < len(items) - 1 else ''
         )
         chunks.append(
             r'\begin{samepage}'
-            + f'\\noindent {meta}{src}\\par\\vspace{{0.2em}}\n'
+            + f'\\noindent {meta}{lang_part}{src}\\par\\vspace{{0.2em}}\n'
             + f'{{\\fontsize{{{cfg["head_pt"]}}}{{{cfg["head_lead"]}}}\\selectfont\\sffamily\\bfseries\\color{{ink}} {headline}}}\\par\\vspace{{0.35em}}\n'
             + f'{{\\color{{ink}} {body}}}\\par'
+            + comment_box
             + r'\end{samepage}'
             + divider
         )
@@ -153,15 +165,19 @@ def make_tex(report: dict, outdir: Path, *, density: str = 'normal') -> Path:
     subtitle = _escape(report.get('subtitle') or 'AI 与前沿科技精选')
     editors_note = _paragraphs(report.get('editors_note') or '')
 
+    has_fun = bool(report.get('fun_picks'))
+
     lead = report.get('lead_story') or {}
     lead_cat = _escape(lead.get('tag') or '今日头版')
+    lead_lang = _escape(lead.get('lang') or '')
+    lead_lang_part = f' {{\\sffamily\\footnotesize\\color{{inklight}}· {lead_lang}}}' if lead_lang else ''
     lead_head = _escape(lead.get('headline') or '')
     lead_src = _escape(lead.get('source') or '')
     lead_body = _paragraphs(lead.get('summary') or '')
     lead_takeaway = _paragraphs(lead.get('takeaway') or '')
 
     ai_items = report.get('ai_frontiers') or []
-    tech_items = report.get('tech_radar') or []
+    radar_items = report.get('fun_picks') or [] if has_fun else (report.get('tech_radar') or [])
 
     paper = report.get('paper_spotlight') or {}
     paper_title = _escape(paper.get('title') or '')
@@ -169,16 +185,19 @@ def make_tex(report: dict, outdir: Path, *, density: str = 'normal') -> Path:
     paper_prob = _paragraphs(paper.get('problem') or '')
     paper_method = _paragraphs(paper.get('method') or '')
     paper_val = _paragraphs(paper.get('value') or '')
+    paper_comment = _paragraphs(paper.get('comment') or '')
 
     quick = report.get('quick_bytes') or []
     quick_lines = []
     for item in quick:
         if isinstance(item, dict):
+            q_lang = _escape(item.get('lang') or '')
             q_head = _escape(item.get('headline') or '')
             q_src = _escape(item.get('source') or '')
             q_note = _escape(item.get('note') or '')
+            lang_part = f'{{\\sffamily\\footnotesize\\color{{accent}}[{q_lang}]}} ' if q_lang else ''
             src_part = f' {{\\footnotesize\\color{{inklight}}({q_src})}}' if q_src else ''
-            quick_lines.append(f'\\item \\textbf{{{q_head}}}{src_part}：{q_note}')
+            quick_lines.append(f'\\item {lang_part}\\textbf{{{q_head}}}{src_part}：{q_note}')
         else:
             quick_lines.append(f'\\item {_escape(item)}')
 
@@ -239,7 +258,7 @@ def make_tex(report: dict, outdir: Path, *, density: str = 'normal') -> Path:
         r'\secbar{今日头版 · LEAD STORY}' + '\n'
         r'\begin{tcolorbox}[breakable,colback=paperpanel,colframe=rulegray,boxrule=0.7pt,arc=2mm,'
         f"left={cfg['box_pad']},right={cfg['box_pad']},top={cfg['box_pad']},bottom={cfg['box_pad']}]\n"
-        f"{{\\sffamily\\footnotesize\\color{{accent}}\\textbf{{[{lead_cat}]}}}} {{\\sffamily\\footnotesize\\color{{inklight}}来源：{lead_src}}}\\par\\vspace{{0.25em}}\n"
+        f"{{\\sffamily\\footnotesize\\color{{accent}}\\textbf{{[{lead_cat}]}}}}{lead_lang_part} {{\\sffamily\\footnotesize\\color{{inklight}}· 来源：{lead_src}}}\\par\\vspace{{0.25em}}\n"
         f"{{\\fontsize{{{cfg['head_pt']}}}{{{cfg['head_lead']}}}\\selectfont\\sffamily\\bfseries\\color{{ink}} {lead_head}}}\\par\\vspace{{0.45em}}\n"
         f"{lead_body}\\par\\vspace{{0.55em}}\n"
         r'{\color{accentborder}\hrule height 0.45pt}\par\vspace{0.4em}' + '\n'
@@ -247,39 +266,50 @@ def make_tex(report: dict, outdir: Path, *, density: str = 'normal') -> Path:
         r'\end{tcolorbox}' + '\n'
     )
 
+    ai_sec_title = '重磅要闻 · KEY FRONTIERS' if has_fun else 'AI 前沿 · AI FRONTIERS'
     ai_block = (
-        r'\secbar{AI 前沿 · AI FRONTIERS}' + '\n'
+        f'\\secbar{{{ai_sec_title}}}\n'
         + _article_blocks(ai_items, cfg=cfg) + '\n'
     )
 
+    radar_sec_title = r'趣味奇观 · FUN \& GEEK' if has_fun else '科技雷达 · TECH RADAR'
     tech_block = (
-        r'\secbar{科技雷达 · TECH RADAR}' + '\n'
-        + _article_blocks(tech_items, cfg=cfg) + '\n'
+        f'\\secbar{{{radar_sec_title}}}\n'
+        + _article_blocks(radar_items, cfg=cfg) + '\n'
     )
 
+    paper_sec_title = '论文趣读 · PAPER SPOTLIGHT' if has_fun else '论文速读 · PAPER SPOTLIGHT'
+    paper_comment_line = (
+        '\n' + r'\par\vspace{0.45em}{\color{accentborder}\hrule height 0.45pt}\par\vspace{0.35em}' + '\n'
+        + f"{{\\sffamily\\color{{accent}}\\textbf{{哈基米锐评：}}}}{paper_comment}"
+        if paper_comment else ''
+    )
     paper_block = (
-        r'\secbar{论文速读 · PAPER SPOTLIGHT}' + '\n'
+        f'\\secbar{{{paper_sec_title}}}\n'
         r'\begin{tcolorbox}[breakable,colback=accentsoft,colframe=accent,leftrule=2.5pt,rightrule=0.5pt,toprule=0.5pt,bottomrule=0.5pt,arc=2mm,'
         f"left={cfg['box_pad']},right={cfg['box_pad']},top={cfg['box_pad']},bottom={cfg['box_pad']}]\n"
         f"{{\\fontsize{{{cfg['head_pt']}}}{{{cfg['head_lead']}}}\\selectfont\\sffamily\\bfseries\\color{{ink}} {paper_title}}} {{\\sffamily\\footnotesize\\color{{inklight}}· {paper_src}}}\\par\\vspace{{0.45em}}\n"
         f"\\textbf{{研究问题：}}{paper_prob}\\par\\vspace{{0.35em}}\n"
         f"\\textbf{{核心方法：}}{paper_method}\\par\\vspace{{0.35em}}\n"
-        f"\\textbf{{关注价值：}}{paper_val}\n"
+        f"\\textbf{{关注价值：}}{paper_val}"
+        + paper_comment_line + '\n'
         r'\end{tcolorbox}' + '\n'
     )
 
+    quick_sec_title = '双语快讯 · QUICK BYTES' if has_fun else '极速资讯 · QUICK BYTES'
     quick_block = (
-        r'\secbar{极速资讯 · QUICK BYTES}' + '\n'
+        f'\\secbar{{{quick_sec_title}}}\n'
         r'\begin{itemize}[leftmargin=1.2em,itemsep=0.55em,parsep=0pt,topsep=0.2em]' + '\n'
         + '\n'.join(quick_lines) + '\n'
         r'\end{itemize}' + '\n'
     )
 
+    closing_label = '哈基米总评：' if has_fun else '猫猫编者记：'
     closing_block = (
         f"\\vspace{{{cfg['sec_space']}}}"
         r'\begin{tcolorbox}[colback=paperpanel,colframe=rulegray,boxrule=0.6pt,arc=2mm,'
         f"left={cfg['box_pad']},right={cfg['box_pad']},top={cfg['box_pad']},bottom={cfg['box_pad']}]\n"
-        f"{{\\sffamily\\color{{accent}}\\textbf{{猫猫编者记：}}}}{{\\color{{ink}} {closing}}}\n"
+        f"{{\\sffamily\\color{{accent}}\\textbf{{{closing_label}}}}}{{\\color{{ink}} {closing}}}\n"
         r'\end{tcolorbox}' + '\n'
         r'\end{document}' + '\n'
     )

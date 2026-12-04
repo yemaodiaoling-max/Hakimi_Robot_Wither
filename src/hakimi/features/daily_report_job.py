@@ -22,20 +22,42 @@ from hakimi.tools.daily_report_store import ZONE, folder, load, save_report, wri
 
 ROOT = paths.root()
 
+# (source_name, url, category, lang, bucket)
 FEEDS = (
-    ('OpenAI News', 'https://openai.com/news/rss.xml', 'AI官方'),
-    ('Google AI Blog', 'https://blog.google/technology/ai/rss/', 'AI官方'),
-    ('Hugging Face Blog', 'https://huggingface.co/blog/feed.xml', '开源AI'),
-    ('arXiv cs.AI', 'https://export.arxiv.org/rss/cs.AI', '论文'),
-    ('arXiv cs.CL', 'https://export.arxiv.org/rss/cs.CL', '论文'),
-    ('Hacker News', 'https://hnrss.org/frontpage?count=25', '极客社区'),
-    ('Ars Technica', 'https://feeds.arstechnica.com/arstechnica/technology-lab', '硬核科技'),
-    ('The Verge AI', 'https://www.theverge.com/rss/ai-artificial-intelligence/index.xml', 'AI资讯'),
-    ('机器之心', 'https://www.jiqizhixin.com/rss', 'AI资讯'),
-    ('量子位', 'https://www.qbitai.com/feed', 'AI资讯'),
-    ('少数派', 'https://sspai.com/feed', '效率科技'),
-    ('IT之家', 'https://www.ithome.com/rss/', '科技快讯'),
+    # English - Important AI & Tech
+    ('OpenAI News', 'https://openai.com/news/rss.xml', 'AI官方', 'en', 'important'),
+    ('Google AI Blog', 'https://blog.google/technology/ai/rss/', 'AI官方', 'en', 'important'),
+    ('DeepMind Blog', 'https://deepmind.google/blog/rss.xml', 'AI研究', 'en', 'important'),
+    ('Hugging Face Blog', 'https://huggingface.co/blog/feed.xml', '开源AI', 'en', 'important'),
+    ('TechCrunch AI', 'https://techcrunch.com/category/artificial-intelligence/feed/', 'AI资讯', 'en', 'important'),
+    ('The Verge AI', 'https://www.theverge.com/rss/ai-artificial-intelligence/index.xml', 'AI资讯', 'en', 'important'),
+    ('MIT Tech Review', 'https://www.technologyreview.com/feed/', '深度科技', 'en', 'important'),
+    # English - Fun, Geek & Science
+    ('Lobsters', 'https://lobste.rs/rss', '极客社区', 'en', 'fun'),
+    ('Simon Willison', 'https://simonwillison.net/atom/everything/', '开发随笔', 'en', 'fun'),
+    ('Ars Technica', 'https://feeds.arstechnica.com/arstechnica/technology-lab', '硬核科技', 'en', 'fun'),
+    ('Quanta Magazine', 'https://api.quantamagazine.org/feed/', '奇趣科学', 'en', 'fun'),
+    # English - Papers
+    ('arXiv cs.AI', 'https://export.arxiv.org/rss/cs.AI', '论文', 'en', 'paper'),
+    ('arXiv cs.CL', 'https://export.arxiv.org/rss/cs.CL', '论文', 'en', 'paper'),
+    # Chinese - Important AI & Tech
+    ('量子位', 'https://www.qbitai.com/feed', '中文AI', 'zh', 'important'),
+    ('爱范儿', 'https://www.ifanr.com/feed', '中文科技', 'zh', 'important'),
+    ('IT之家', 'https://www.ithome.com/rss/', '科技快讯', 'zh', 'important'),
+    # Chinese - Fun, Geek & Science
+    ('Solidot 奇客', 'https://www.solidot.org/index.rss', '中文极客', 'zh', 'fun'),
+    ('少数派', 'https://sspai.com/feed', '效率数码', 'zh', 'fun'),
+    ('极客公园', 'https://www.geekpark.net/rss', '科技前沿', 'zh', 'fun'),
+    ('阮一峰博客', 'https://www.ruanyifeng.com/blog/atom.xml', '科技周刊', 'zh', 'fun'),
 )
+
+_SLOW_FEEDS = frozenset({'DeepMind Blog', 'Quanta Magazine', '阮一峰博客'})
+_WIRE_FEEDS = frozenset({'IT之家', '极客公园'})
+_LOW_VALUE_WIRE = re.compile(
+    r'参会指南|入场地图|购票|优惠券|到手价|预售价|起售价|官图发布|外观配色|'
+    r'开启预售|补贴后|座舱|线控底盘|限时优惠|满减|开卖|发售日|海报曝光|设置界面.*微调'
+)
+_USER_AGENT = 'Mozilla/5.0 (compatible; HakimiDailyBot/1.0)'
 
 _POLITICAL_ZH = re.compile(
     r'总统|总理|首相|国会|议会|参议院|众议院|大选|选举|竞选|政党|民主党|共和党|'
@@ -59,6 +81,10 @@ def is_political(text: object) -> bool:
     if not raw.strip():
         return False
     return bool(_POLITICAL_ZH.search(raw) or _POLITICAL_EN.search(raw) or blocked_outgoing_topic(raw))
+
+
+def _is_low_value_wire(source: str, title: str, summary: str) -> bool:
+    return source in _WIRE_FEEDS and bool(_LOW_VALUE_WIRE.search(f'{title} {summary}'))
 
 
 def _strip_html(raw: str) -> str:
@@ -97,7 +123,13 @@ def _child_text(elem: ET.Element, names: tuple[str, ...]) -> str:
     return ''
 
 
-def _parse_feed_xml(xml_bytes: bytes, source_name: str, category: str) -> list[dict]:
+def _parse_feed_xml(
+    xml_bytes: bytes,
+    source_name: str,
+    category: str,
+    lang: str = 'en',
+    bucket: str = 'important',
+) -> list[dict]:
     root = ET.fromstring(xml_bytes)
     tag = root.tag.rsplit('}', 1)[-1].lower()
     nodes = [el for el in root.iter() if el.tag.rsplit('}', 1)[-1].lower() == ('entry' if tag == 'feed' else 'item')]
@@ -113,58 +145,204 @@ def _parse_feed_xml(xml_bytes: bytes, source_name: str, category: str) -> list[d
         items.append({
             'source': source_name,
             'category': category,
+            'lang': lang,
+            'bucket': bucket,
             'title': title[:180],
             'summary': summary[:420],
             'url': link[:300],
             'published_at': dt.isoformat() if dt else '',
             '_ts': dt.timestamp() if dt else 0.0,
+            '_rank': 0,
         })
     return items
 
 
-def _fetch_one(spec: tuple[str, str, str], timeout: float = 10.0) -> list[dict]:
-    name, url, category = spec
-    req = Request(url, headers={'User-Agent': 'Mozilla/5.0 (compatible; HakimiDailyBot/1.0)'})
+def _fetch_one(spec: tuple[str, str, str, str, str], timeout: float = 10.0) -> list[dict]:
+    name, url, category, lang, bucket = spec
+    req = Request(url, headers={'User-Agent': _USER_AGENT})
     try:
         with urlopen(req, timeout=timeout) as resp:
             raw = resp.read(1024 * 1024)
-        return _parse_feed_xml(raw, name, category)
+        return _parse_feed_xml(raw, name, category, lang=lang, bucket=bucket)
     except (OSError, URLError, ET.ParseError, ValueError):
         return []
 
 
-def collect_news(max_items: int = 36, now: float | None = None) -> list[dict]:
-    """Fetch public tech/AI feeds in parallel, drop political content, and deduplicate."""
+def _fetch_hn_top(limit: int = 8, min_score: int = 80, timeout: float = 8.0) -> list[dict]:
+    """Fetch top Hacker News stories ranked by community upvotes/comments."""
+    try:
+        req = Request('https://hacker-news.firebaseio.com/v0/topstories.json', headers={'User-Agent': _USER_AGENT})
+        with urlopen(req, timeout=timeout) as resp:
+            ids = json.loads(resp.read(256 * 1024))[:24]
+    except (OSError, URLError, ValueError):
+        return []
+
+    def fetch_item(story_id):
+        try:
+            ireq = Request(
+                f'https://hacker-news.firebaseio.com/v0/item/{int(story_id)}.json',
+                headers={'User-Agent': _USER_AGENT},
+            )
+            with urlopen(ireq, timeout=min(timeout, 6.0)) as resp:
+                return json.loads(resp.read(128 * 1024))
+        except (OSError, URLError, ValueError, TypeError):
+            return None
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        stories = list(pool.map(fetch_item, ids))
+
+    cutoff = time.time() - 72 * 3600
+    picked = []
+    for story in stories:
+        if not isinstance(story, dict) or story.get('type') != 'story' or story.get('deleted') or story.get('dead'):
+            continue
+        title = _strip_html(story.get('title') or '')
+        raw_text = _strip_html(story.get('text') or '')
+        score = int(story.get('score') or 0)
+        comments = int(story.get('descendants') or 0)
+        ts = float(story.get('time') or 0.0)
+        if not title or score < min_score or (ts and ts < cutoff):
+            continue
+        if is_political(title) or is_political(raw_text):
+            continue
+        item_url = str(story.get('url') or f"https://news.ycombinator.com/item?id={story.get('id', '')}")
+        picked.append({
+            'source': 'Hacker News',
+            'category': '极客社区',
+            'lang': 'en',
+            'bucket': 'fun',
+            'title': title[:180],
+            'summary': f'Hacker News 热议（{score} 赞 / {comments} 评）' + (f'：{raw_text[:260]}' if raw_text else ''),
+            'heat': f'HN {score}赞/{comments}评',
+            'url': item_url[:300],
+            'published_at': datetime.fromtimestamp(ts, tz=timezone.utc).isoformat() if ts else '',
+            '_ts': ts,
+            '_rank': score,
+        })
+    picked.sort(key=lambda r: (r['_rank'], r['_ts']), reverse=True)
+    return picked[:limit]
+
+
+def collect_news(max_items: int = 42, now: float | None = None) -> list[dict]:
+    """Fetch balanced Chinese & English tech/AI/geek sources, filter noise & politics, and deduplicate."""
     now_ts = time.time() if now is None else float(now)
-    cutoff = now_ts - 72 * 3600
-    all_items: list[dict] = []
-    with ThreadPoolExecutor(max_workers=6) as pool:
-        for batch in pool.map(_fetch_one, FEEDS):
-            kept = 0
-            for item in batch:
-                if item['_ts'] and item['_ts'] < cutoff:
-                    continue
-                all_items.append(item)
-                kept += 1
-                if kept >= 4:
-                    break
-    all_items.sort(key=lambda r: r['_ts'], reverse=True)
+    default_cutoff = now_ts - 72 * 3600
+    slow_cutoff = now_ts - 168 * 3600
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        hn_future = pool.submit(_fetch_hn_top)
+        feed_batches = list(pool.map(_fetch_one, FEEDS))
+        hn_items = hn_future.result()
+
+    pools: dict[tuple[str, str], list[dict]] = {
+        ('en', 'important'): [],
+        ('zh', 'important'): [],
+        ('en', 'fun'): [],
+        ('zh', 'fun'): [],
+        ('en', 'paper'): [],
+    }
+
+    for spec, batch in zip(FEEDS, feed_batches):
+        source_name, _, _, lang, bucket = spec
+        cap = 2 if source_name == 'IT之家' else 3
+        kept = 0
+        for item in batch:
+            item_source = str(item.get('source') or source_name)
+            cutoff = slow_cutoff if item_source in _SLOW_FEEDS else default_cutoff
+            ts = float(item.get('_ts') or 0.0)
+            if ts and ts < cutoff:
+                continue
+            title = str(item.get('title') or '')
+            summary = str(item.get('summary') or '')
+            if not title or is_political(title) or is_political(summary) or _is_low_value_wire(item_source, title, summary):
+                continue
+            enriched = dict(item)
+            enriched.setdefault('source', item_source)
+            enriched.setdefault('lang', lang)
+            enriched.setdefault('bucket', bucket)
+            enriched.setdefault('_rank', 0)
+            key = (enriched['lang'], enriched['bucket'])
+            pools.setdefault(key, []).append(enriched)
+            kept += 1
+            if kept >= cap:
+                break
+
+    hn_kept = 0
+    for item in hn_items:
+        ts = float(item.get('_ts') or 0.0)
+        if ts and ts < default_cutoff:
+            continue
+        title = str(item.get('title') or '')
+        summary = str(item.get('summary') or '')
+        if not title or is_political(title) or is_political(summary):
+            continue
+        enriched = dict(item)
+        enriched.setdefault('lang', 'en')
+        enriched.setdefault('bucket', 'fun')
+        enriched.setdefault('_rank', 0)
+        pools.setdefault((enriched['lang'], enriched['bucket']), []).append(enriched)
+        hn_kept += 1
+        if hn_kept >= 8:
+            break
+
+    for rows in pools.values():
+        rows.sort(key=lambda r: (r.get('_rank', 0), r.get('_ts', 0.0)), reverse=True)
+
+    quotas = (
+        (('en', 'important'), 10),
+        (('zh', 'important'), 8),
+        (('en', 'fun'), 11),
+        (('zh', 'fun'), 8),
+        (('en', 'paper'), 5),
+    )
+
     seen_titles: set[str] = set()
     seen_urls: set[str] = set()
-    deduped = []
-    for item in all_items:
-        norm_title = re.sub(r'[\W_]+', '', item['title'].lower())
-        url = item['url']
-        if not norm_title or norm_title in seen_titles or (url and url in seen_urls):
-            continue
-        seen_titles.add(norm_title)
-        if url:
-            seen_urls.add(url)
-        clean = {k: v for k, v in item.items() if k != '_ts'}
-        deduped.append(clean)
-        if len(deduped) >= max_items:
+    selected: list[dict] = []
+    cursors = {key: 0 for key in pools}
+    counts = {key: 0 for key in pools}
+
+    def _try_take(key: tuple[str, str]) -> bool:
+        rows = pools.get(key, [])
+        idx = cursors.get(key, 0)
+        while idx < len(rows):
+            item = rows[idx]
+            idx += 1
+            norm_title = re.sub(r'[\W_]+', '', str(item.get('title', '')).lower())
+            url = str(item.get('url') or '')
+            if not norm_title or norm_title in seen_titles or (url and url in seen_urls):
+                continue
+            seen_titles.add(norm_title)
+            if url:
+                seen_urls.add(url)
+            cursors[key] = idx
+            counts[key] = counts.get(key, 0) + 1
+            selected.append({k: v for k, v in item.items() if k not in ('_ts', '_rank')})
+            return True
+        cursors[key] = idx
+        return False
+
+    # Round-robin across bilingual important/fun/paper buckets up to per-bucket quota
+    # so both smaller max_items tests and full 42-item runs stay balanced.
+    while len(selected) < max_items:
+        progressed = False
+        for key, cap in quotas:
+            if len(selected) >= max_items:
+                break
+            if counts.get(key, 0) >= cap:
+                continue
+            if _try_take(key):
+                progressed = True
+        if not progressed:
             break
-    return deduped
+
+    # Backfill remaining capacity from any non-duplicate candidates
+    if len(selected) < max_items:
+        for key in list(pools):
+            while len(selected) < max_items and _try_take(key):
+                pass
+
+    return selected
 
 
 def parse_report(raw: str) -> dict:
@@ -193,7 +371,14 @@ def _sanitize_or_check_report(data: dict) -> tuple[dict, bool]:
         return data, False
 
     cleaned = dict(data)
-    for sec, min_keep in (('ai_frontiers', 2), ('tech_radar', 2), ('quick_bytes', 3)):
+    if 'fun_picks' in cleaned:
+        radar_key = 'fun_picks'
+    elif 'tech_radar' in cleaned:
+        radar_key = 'tech_radar'
+    else:
+        return data, False
+
+    for sec, min_keep in (('ai_frontiers', 2), (radar_key, 2), ('quick_bytes', 3)):
         rows = cleaned.get(sec)
         if not isinstance(rows, list):
             return data, False
@@ -207,61 +392,71 @@ def _sanitize_or_check_report(data: dict) -> tuple[dict, bool]:
 def _build_prompt(day: str, items: list[dict], *, extra_warning: str = '') -> str:
     schema_hint = {
         'title': '本期主标题（10-20字，凝练抓人，纯科技/AI向）',
-        'subtitle': '副标题（14-26字，点明今日核心技术脉络）',
-        'editors_note': '编者按（55-85字，2-3句精炼导读，带一点哈基米轻巧感）',
+        'subtitle': '副标题（14-26字，点明今日重磅进展与极客趣闻）',
+        'editors_note': '编者按（60-90字，带猫猫轻巧吐槽与导读，点出今日看点）',
         'lead_story': {
             'tag': '今日头版',
+            'lang': '英文 或 中文 或 中英',
             'headline': '头版大事件标题',
             'source': '媒体/机构名',
-            'summary': '凝练总结正文（180-260字，分2个短自然段，提炼事件核心与关键技术影响，少堆砌琐碎参数）',
-            'takeaway': '哈基米锐评（60-95字，一针见血点出工程或研究信号）',
+            'summary': '凝练总结正文（150-210字，分2个短自然段，讲透最硬核的变化，不堆砌琐碎参数）',
+            'takeaway': '哈基米锐评（75-115字，直击本质、有态度，给出工程或行业判断，也可辛辣点破炒作点）',
         },
         'ai_frontiers': [
             {
-                'tag': '模型/Agent/多模态/开源（任选贴切短标签）',
-                'headline': '新闻标题',
+                'tag': '模型/Agent/算力/开源（贴切短标签）',
+                'lang': '中文 或 英文',
+                'headline': '重磅新闻标题',
                 'source': '来源',
-                'body': '高度凝练的总结（90-140字，先用自己的话消化提炼，直给结论与核心亮点）',
+                'body': '凝练总结（65-100字，只留干货结论与关键技术突破）',
+                'comment': '哈基米锐评（35-55字，犀利判断工程痛点、真实门槛或路线博弈）',
             }
         ],
-        'tech_radar': [
+        'fun_picks': [
             {
-                'tag': '芯片/系统/开源/硬科技（任选贴切短标签）',
-                'headline': '新闻标题',
-                'source': '来源',
-                'body': '简短扼要的总结（85-130字，保留关键看点、省去冗长背景铺垫）',
+                'tag': '极客玩具/奇趣科学/硬核折腾/开源奇物/反常识（贴切短标签）',
+                'lang': '中文 或 英文',
+                'headline': '趣味新闻标题（突出好玩、反直觉或鬼才折腾感）',
+                'source': '来源（如 Hacker News / Solidot / Quanta / 少数派 等）',
+                'body': '趣闻正文（65-100字，说清有趣在哪里、让人会心一笑或拍案的点）',
+                'comment': '哈基米锐评（35-60字，机灵俏皮、允许适度吐槽或猫系脑洞延伸）',
             }
         ],
         'paper_spotlight': {
-            'title': '精选论文标题（准确中文译名+原名或简明原题）',
+            'title': '精选论文标题（优先好玩、反常识或很实用的研究；中文译名+简明原题）',
             'source': 'arXiv 类别或来源',
-            'problem': '研究解决什么痛点（55-85字）',
-            'method': '核心思路与方案（70-105字）',
-            'value': '工程或研究价值（50-80字）',
+            'problem': '研究解决什么问题（40-65字）',
+            'method': '核心思路（50-75字）',
+            'value': '实际启发或脑洞价值（40-65字）',
+            'comment': '哈基米锐评（45-70字，用大白话点睛或犀利吐槽落地限制）',
         },
         'quick_bytes': [
             {
                 'headline': '简讯标题（8-16字）',
                 'source': '来源',
-                'note': '真正的一句话看点（30-50字）',
+                'lang': '中 或 英',
+                'note': '一句话看点 + 半句轻巧锐评（35-55字）',
             }
         ],
-        'closing_note': '收尾寄语（45-75字，含客观边界说明）',
+        'closing_note': '哈基米总评（85-125字，把今天中英文科技圈最值得玩味的主线或反差串成一段有态度的猫猫总评，末尾半句顺带轻点客观边界，少写套话）',
     }
     warning = f'\n特别注意：{extra_warning}\n' if extra_warning else ''
     return (
-        f'你现在担任《哈基米日报》主编，请为美东日期 {day} 制作一期面向手机竖屏阅读的精炼科技与AI早报。\n'
-        '目标版面：大字号宽松单栏排版后落在 A4 纸 2 到 3 页（总中文字数控制在 1400 至 1900 字之间，切忌写太长）。\n'
-        '严格要求：\n'
-        '1. 主题聚焦人工智能、大模型、开源项目、芯片硬件、软件工程与前沿科研；\n'
-        '2. 严禁任何政治、时政、政党、选举、领导人、制裁、关税、地缘冲突或政府监管博弈内容，相关话题哪怕沾边也一律跳过；\n'
-        '3. 面向手机竖屏阅读：先消化总结再落笔，少长难句、少复述琐碎数字或套餐档位，每条只保留最值得记住的结论与技术亮点，给版面留出呼吸感；\n'
-        '4. 严格依据下方提供的真实科技资讯素材编写，不得编造未给出的数字、论文结论或公司发布；不输出裸 Markdown 符号（**、#、```）；\n'
-        '5. ai_frontiers 选 3 条，tech_radar 选 2 至 3 条，quick_bytes 选 4 至 5 条（尽量覆盖不同来源与子领域）。\n'
+        f'你现在担任《哈基米日报》主编，请为美东日期 {day} 制作一期“好看、好笑、也有干货”的中英双语科技与AI早报。\n'
+        '目标版面：大字号宽松单栏排版后落在 A4 纸 2 到 3 页（总中文字数严格控制在 1550 至 1950 字之间，切忌写超导致超过 3 页）。\n'
+        '核心编辑原则：\n'
+        '1. **双语兼顾**：下方素材同时含中文(`lang="zh"`)与英文(`lang="en"`)来源。正文各栏与双语快讯都必须均衡覆盖中英文优质消息（禁止只挑中文或只挑英文），英文内容全部消化成自然流畅的中文；\n'
+        '2. **重要与有趣分栏**：\n'
+        '   - `lead_story`（1 条）与 `ai_frontiers`（2 至 3 条）属于【重磅要闻】：只选今天真正有分量、改写工作流或技术风向的大事件；\n'
+        '   - `fun_picks`（2 至 3 条）属于【趣味奇观】：专选 Hacker News 高赞折腾、奇怪好用的开源小工具、反常识科研实验、或者程序员/数码圈喜闻乐见的鬼才事件；\n'
+        '   - `quick_bytes` 选 4 条（中英文各约 2 条，重要与有趣各半）；\n'
+        '   - **主动过滤**无聊公关新闻（普通新机配色参数、车企常规座舱发布、参会购票指南、例行无感小补丁等一律别选）；\n'
+        '3. **多写有料的“哈基米锐评”**：head、每条重磅、每条趣闻、论文速读和结尾总评都有哈基米锐评！要求观点鲜明、微毒舌但讲道理、偶尔带点猫系比喻或冷幽默，坚决杜绝“具有重要意义/值得期待/未来可期”这类空洞水话；\n'
+        '4. **红线与边界**：严禁任何政治、时政、政党、选举、领导人、制裁、关税、地缘冲突或政府监管博弈内容，相关话题哪怕沾边也一律跳过；严格依据提供素材编写，不编造数据，不输出裸 Markdown 符号（**、#、```）。\n'
         f'{warning}'
         '请直接输出一个合法 JSON 对象，字段结构严格符合：\n'
         + json.dumps(schema_hint, ensure_ascii=False, indent=2)
-        + '\n\n以下是今天采编到的公开科技与 AI 素材：\n'
+        + '\n\n以下是今天采编到的中英文公开科技、极客与 AI 素材：\n'
         + json.dumps(items, ensure_ascii=False)
     )
 
@@ -274,7 +469,16 @@ def _complete_report_json(base: Path, prompt: str) -> tuple[str, str]:
     options = antigravity_tasks.settings(base)
     model = options.get('daily_report') or options.get('diary')
     if model and health.get('mode') != 'dsh' and not health.get('user_paused'):
-        return antigravity_tasks.daily_report_text(model, prompt, 180), 'antigravity/' + model
+        try:
+            return antigravity_tasks.daily_report_text(model, prompt, 180), 'antigravity/' + model
+        except (OSError, RuntimeError, TimeoutError, ValueError) as exc:
+            print(json.dumps({
+                'at': time.time(),
+                'component': 'daily_report_primary',
+                'provider': 'antigravity',
+                'model': model,
+                'error': type(exc).__name__,
+            }), flush=True)
 
     route = vertex_route.load(base)
     if route.enabled:
@@ -294,7 +498,7 @@ def _complete_report_json(base: Path, prompt: str) -> tuple[str, str]:
 
 def generate(day: str, base=None) -> dict:
     root = Path(base) if base is not None else ROOT
-    items = collect_news(max_items=36)
+    items = collect_news(max_items=42)
     if len(items) < 6:
         raise RuntimeError(f'insufficient_tech_news:{len(items)}')
 
@@ -306,7 +510,7 @@ def generate(day: str, base=None) -> dict:
         retry_prompt = _build_prompt(
             day,
             items,
-            extra_warning='上一版草稿被检测到疑似涉政、关税、制裁或监管词汇。请彻底删除任何政策/政经/地缘内容，全部替换为纯技术、科研或开源工程报道。',
+            extra_warning='上一版草稿被检测到疑似涉政、关税、制裁或监管词汇，或栏目条数不足。请彻底删除任何政策/政经/地缘内容，替换为纯技术、极客趣闻或开源工程报道，并确保重磅要闻与趣味奇观各保留至少2条、双语快讯至少3条。',
         )
         raw, provider = _complete_report_json(root, retry_prompt)
         parsed = parse_report(raw)
