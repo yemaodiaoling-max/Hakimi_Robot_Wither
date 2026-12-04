@@ -34,6 +34,15 @@ class VoiceContinuityTests(unittest.TestCase):
         self.assertIn("护短", warm)
         self.assertIn("不变成顺从听话", neutral)
         self.assertEqual(pc.voice_continuity("distant", "group:1", [FRIEND], FRIEND), "")
+        self.assertIn("语气词", warm)
+        self.assertIn("语气词", neutral)
+
+    def test_style_guide_particle_guidance_survives_positive_filter(self):
+        from hakimi import paths
+        from hakimi.persona.prompt_language import instructions
+        filtered = instructions(paths.persona("style_guide.md").read_text(encoding="utf-8"))
+        self.assertIn("语气词", filtered)
+        self.assertIn("零语气词", filtered)
 
     def test_owner_in_the_thread_keeps_the_same_voice(self):
         line = pc.voice_continuity("neutral", "group:1", [OWNER, FRIEND], FRIEND)
