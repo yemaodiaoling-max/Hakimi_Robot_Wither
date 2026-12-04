@@ -38,12 +38,15 @@ QQ_MEDIA_ORDER = (*[route[0] for route in QQ_MEDIA_ROUTES], NATIVE_VIDEO_ROUTE)
 OBSERVATION_PURPOSES = {'video-observe', 'live-observe'}
 LIVE_RELAY_SHARE = 0.3
 LIVE_RELAY_MAX_SHARE = 0.45
+# Recorded videos: the share that still goes to relay Hydrogen first; the rest start on Sol.
+VIDEO_HYDROGEN_SHARE = 1.0
 
 
 class HydrogenRouteEngine(CognitionEngine):
     def __init__(self, *args, fallback=None, text_engine=None, fast_text_engine=None, claude_video_engine=None, flash_config=None,
                  flash_spend=None, video_routes=None, legacy_engine=None, live_relay_engine=None,
-                 live_relay_share=LIVE_RELAY_SHARE, live_relay_random=random.random, observation_order=(), **kwargs):
+                 live_relay_share=LIVE_RELAY_SHARE, live_relay_random=random.random, observation_order=(),
+                 video_hydrogen_share=VIDEO_HYDROGEN_SHARE, **kwargs):
         super().__init__(*args, **kwargs)
         self.fallback = fallback
         self.text_engine = text_engine
@@ -53,6 +56,7 @@ class HydrogenRouteEngine(CognitionEngine):
         # Sol stays the more frequent live observer: the Hydrogen share is kept below one half.
         self.live_relay_share = min(max(float(live_relay_share), 0.0), LIVE_RELAY_MAX_SHARE)
         self.live_relay_random = live_relay_random
+        self.video_hydrogen_share = min(max(float(video_hydrogen_share), 0.0), 1.0)
         self.video_routes = video_routes or {}
         self.observation_order = observation_order
         self.call_deadline = None
@@ -129,6 +133,15 @@ class HydrogenRouteEngine(CognitionEngine):
         ordered = [key for key in self._video_route_keys(purpose) if key in self.video_routes]
         strict = purpose == 'video-observe' and bool(self.observation_order)
         last_failure = None
+        sol_first = (purpose == 'video-observe' and not strict and self.claude_video_engine is not None
+                     and self.live_relay_random() >= self.video_hydrogen_share)
+        if sol_first:
+            try:
+                return self._attempt_sol_video(payload, validator, **kwargs)
+            except CognitionUnavailable as error:
+                if error.code == 'stale_child_epoch':
+                    raise
+                prior += tuple(getattr(error, 'request_ids', ()))
         for index, key in enumerate(ordered):
             adjusted = _native_video_payload(payload) if key == NATIVE_VIDEO_ROUTE else payload
             try:
@@ -153,6 +166,13 @@ class HydrogenRouteEngine(CognitionEngine):
             failure = last_failure or CognitionUnavailable('qq_video_routes_unavailable')
             failure.request_ids = prior
             raise failure
+        if sol_first and self.legacy_engine is None:
+            # The legacy route would ask Sol again; go straight to the Vertex backup.
+            if self.fallback is None:
+                failure = last_failure or CognitionUnavailable('video_routes_unavailable')
+                failure.request_ids = prior
+                raise failure
+            return self._call_backup(payload, validator, prior, **kwargs)
         try:
             response, identity, counts = self._call_legacy(payload, response_validator=validator, **kwargs)
         except Exception as error:
@@ -161,6 +181,16 @@ class HydrogenRouteEngine(CognitionEngine):
             raise
         self._record_prior(identity, prior)
         return response, identity, counts
+
+    def _attempt_sol_video(self, payload, validator, **kwargs):
+        engine = self.claude_video_engine
+        model = engine.observer_model
+        adjusted = dict(payload, generationConfig=dict(
+            payload.get('generationConfig', {}), maxOutputTokens=engine.max_output))
+        self._apply_call_timeout(engine)
+        response, identity, counts = engine._call(model, adjusted, **kwargs)
+        self._validate_primary(response, identity, model, 'claude_video', validator)
+        return dict(response, _accepted_observation_model=model), identity, counts
 
     def _attempt_video_route(self, key, payload, validator, *, later_routes=0, **kwargs):
         engine, duty = self.video_routes[key]
@@ -618,6 +648,7 @@ def build_route(config, ledger, memory, *, persona_loader=None, bridge_store=Non
     return HydrogenRouteEngine(client, ledger, memory, observer_model=primary,
         live_relay_engine=live_relay_engine,
         live_relay_share=config.get('live_relay_hydrogen_share', LIVE_RELAY_SHARE),
+        video_hydrogen_share=config.get('video_hydrogen_share', VIDEO_HYDROGEN_SHARE),
         decider_model=fast_text_engine.decider_model if fast_text_engine is not None else primary,
         price_resolver=profile.prices, fallback=fallback, text_engine=text_engine, fast_text_engine=fast_text_engine,
         claude_video_engine=claude_video_engine,

@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from bili_companion.cognition.gateway import HYDROGEN
 from bili_companion.cognition.live import CognitionEngine
+from bili_companion.cognition.video_duty import VideoDuty
 from bili_companion.cognition.routing import (
     HydrogenRouteEngine, LIVE_RELAY_MAX_SHARE, PRIMARY, live_relay_profile)
 from bili_companion.memory import MemoryStore
@@ -93,6 +94,54 @@ class LiveRelayRouteTests(unittest.TestCase):
         engine = self.route(Client([TimeoutError()]), Client([]), Client([answer(HYDROGEN)]), with_relay=False)
         engine._call(PRIMARY, CHUNK, purpose='live-observe')
         self.assertEqual(self.models(), ([SOL], [], [HYDROGEN]))
+
+
+class RecordedVideoShareTests(unittest.TestCase):
+    """Recorded videos: a small share starts on relay Hydrogen, the rest on Sol, and each
+    falls to the other before Vertex."""
+    setUp = LiveRelayRouteTests.setUp
+    engine = LiveRelayRouteTests.engine
+    models = LiveRelayRouteTests.models
+
+    def video_route(self, sol, relay, vertex, *, draw, share=0.08, **extra):
+        self.sol, self.relay, self.vertex = sol, relay, vertex
+        relay_engine = self.engine(relay, HYDROGEN)
+        routes = {'video-observe': (relay_engine, VideoDuty(self.db, 'video-observe', 'relay.json'))}
+        return HydrogenRouteEngine(Client([]), self.ledger, self.memory, observer_model=PRIMARY, decider_model=PRIMARY,
+            fallback=self.engine(vertex, HYDROGEN), claude_video_engine=self.engine(sol, SOL), video_routes=routes,
+            live_relay_random=lambda: draw, **extra, **self.common)
+
+    def test_most_recorded_videos_start_on_sol(self):
+        engine = self.video_route(Client([answer(SOL)]), Client([]), Client([]), draw=0.5, video_hydrogen_share=0.08)
+        result, _, _ = engine._call(PRIMARY, CHUNK, purpose='video-observe')
+        self.assertEqual(result['_accepted_observation_model'], SOL)
+        self.assertEqual(self.models(), ([SOL], [], []))
+
+    def test_the_hydrogen_share_starts_on_relay_hydrogen(self):
+        engine = self.video_route(Client([]), Client([answer(HYDROGEN)]), Client([]), draw=0.05, video_hydrogen_share=0.08)
+        result, _, _ = engine._call(PRIMARY, CHUNK, purpose='video-observe')
+        self.assertEqual(result['_accepted_observation_model'], HYDROGEN)
+        self.assertEqual(self.models(), ([], [HYDROGEN], []))
+
+    def test_failed_sol_falls_to_relay_hydrogen(self):
+        engine = self.video_route(Client([TimeoutError()]), Client([answer(HYDROGEN)]), Client([]),
+                                  draw=0.5, video_hydrogen_share=0.08)
+        _, identity, _ = engine._call(PRIMARY, CHUNK, purpose='video-observe')
+        self.assertEqual(self.models(), ([SOL], [HYDROGEN], []))
+        self.assertEqual([e['model'] for e in engine.role_events_for([identity])], [SOL, HYDROGEN])
+
+    def test_sol_is_not_asked_twice_before_vertex(self):
+        engine = self.video_route(Client([TimeoutError()]), Client([TimeoutError()]), Client([answer(HYDROGEN)]),
+                                  draw=0.5, video_hydrogen_share=0.08)
+        _, identity, _ = engine._call(PRIMARY, CHUNK, purpose='video-observe')
+        self.assertEqual(self.models(), ([SOL], [HYDROGEN], [HYDROGEN]))
+        self.assertEqual(len(engine.role_events_for([identity])), 3)
+
+    def test_without_a_share_relay_hydrogen_stays_first(self):
+        engine = self.video_route(Client([]), Client([answer(HYDROGEN)]), Client([]), draw=0.99)
+        engine._call(PRIMARY, CHUNK, purpose='video-observe')
+        self.assertEqual(self.models(), ([], [HYDROGEN], []))
+        self.assertEqual(engine.video_hydrogen_share, 1.0)
 
 
 class LiveRelayProfileTests(unittest.TestCase):
