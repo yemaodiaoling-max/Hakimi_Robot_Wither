@@ -106,6 +106,9 @@ def _complete_original(config, profile, messages, **kwargs):
 
     model = profile.observer_model
     raw = profile.raw
+    if kwargs.get('tools') and model in HYDROGEN_MODELS and raw.get('wire_protocol') != 'responses':
+        # Over Chat Completions the relay's Hydrogen runs API tools itself and returns prose.
+        raise CognitionUnavailable('provider_native_tools_unsupported')
     effort = 'low' if model in HYDROGEN_MODELS else raw.get('reasoning_effort')
     settings = dict(model=model, api_key_file=profile.api_key_file,
                     base_url=profile.base_url, budget=config,
@@ -273,6 +276,26 @@ def _stream_result(response, progress, deadline, *, strict=False, bounded_tail=F
     return {'model': model, 'usage': usage, 'choices': [{'finish_reason': finish, 'message': message}]}
 
 
+def _responses_stream(response, progress, deadline):
+    from .openai_responses import chat_event
+
+    with _stream_timeout(lambda: math.inf, lambda: 'response.completed'):
+        for raw in _sse_lines(response, deadline, lambda: math.inf):
+            if not raw.startswith(b'data:'):
+                continue
+            data = raw[5:].strip()
+            if not data or data == b'[DONE]':
+                continue
+            with _response_validation(True):
+                event = json.loads(data)
+                value = chat_event(event)
+            if value is not None:
+                return value
+            if str(event.get('type', '')).endswith('.delta') and progress and progress() is False:
+                raise CognitionUnavailable('turn_ownership_lost')
+    raise CognitionUnavailable('text_stream_incomplete')
+
+
 def _anthropic_stream(response, progress, deadline, *, strict):
     message = None
     blocks = {}
@@ -358,9 +381,10 @@ def complete(settings, messages, *, max_tokens, tools=None, json_mode=False, tim
     reject_retired_model(model)
     original = settings.get('original_relay') is True or settings.get('flash') is True
     native = settings.get('wire_protocol') == 'anthropic'
+    responses = settings.get('wire_protocol') == 'responses'
     input_rate, output_rate = settings['rates'] if original else rates_for(model)
     stream_text = model in HAIKU_MODELS or (native and (not original or model == 'claude-opus-5-5'))
-    streaming = stream_text or progress is not None
+    streaming = stream_text or progress is not None or responses
     output_limit = settings['output_limit_parameter'] if original else 'max_tokens'
     if not native or original:
         # Signed replay belongs to its originating account. Other providers
@@ -379,7 +403,7 @@ def complete(settings, messages, *, max_tokens, tools=None, json_mode=False, tim
         body['response_format'] = {'type': 'json_object'}
     if settings.get('reasoning_effort') is not None:
         body['reasoning_effort'] = settings['reasoning_effort']
-    if streaming and not native:
+    if streaming and not native and not responses:
         body['stream_options'] = {'include_usage': True}
     client = OpenAICompatibleClient(settings['base_url'], api_key_file=settings['api_key_file'],
                                     input_token_upper_bound=200_000, timeout=max(1, min(timeout, 180)))
@@ -393,12 +417,20 @@ def complete(settings, messages, *, max_tokens, tools=None, json_mode=False, tim
         url = client.base_url + '/messages'
         headers = {'Content-Type': 'application/json', 'x-api-key': client._key(),
                    'anthropic-version': '2023-06-01'}
+    elif responses:
+        from .openai_responses import request_body
+        size = _wire_tokens(body)
+        # Nothing of a QQ chat is kept on the relay; each request carries its whole history.
+        body = request_body(dict(body, store=False))
+        url = client.base_url + '/responses'
+        headers = {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + client._key()}
     else:
         url = client.base_url + '/chat/completions'
         headers = {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + client._key()}
-    if native and streaming:
+    if (native or responses) and streaming:
         headers['Accept'] = 'text/event-stream'
-    size = _wire_tokens(body)
+    if not responses:
+        size = _wire_tokens(body)
     if size > settings.get('input_token_upper_bound', float('inf')):
         raise CognitionUnavailable('provider_input_bound_exceeded')
     upper = (input_rate * size + output_rate * max_tokens) / 1_000_000
@@ -416,7 +448,7 @@ def complete(settings, messages, *, max_tokens, tools=None, json_mode=False, tim
     def report(status):
         if stream_text:
             _LOG.info('Text request model=%s protocol=%s status=%s phase=%s elapsed_ms=%d request_id=%s',
-                      model, 'anthropic' if native else 'openai', status, phase,
+                      model, settings.get('wire_protocol') if native or responses else 'openai', status, phase,
                       (time.monotonic() - started) * 1000, request_id)
 
     if progress and progress() is False:
@@ -448,7 +480,16 @@ def complete(settings, messages, *, max_tokens, tools=None, json_mode=False, tim
         with build_opener(ProxyHandler({}), _NoRedirect()).open(request, timeout=remaining) as response:
             phase = 'before_content'
             events = streaming and response.headers.get_content_type() == 'text/event-stream'
-            if events and native:
+            if events and responses:
+                value = _responses_stream(response, stream_progress, deadline)
+            elif responses:
+                from .openai_responses import chat_response
+                with _response_validation(original):
+                    raw = response.read(2 * 1024 * 1024 + 1)
+                    if len(raw) > 2 * 1024 * 1024:
+                        raise CognitionUnavailable('provider_response_too_large')
+                    value = chat_response(raw)
+            elif events and native:
                 value = _anthropic_stream(response, stream_progress, deadline, strict=original)
             elif native:
                 with _response_validation(original):
@@ -492,7 +533,8 @@ def complete(settings, messages, *, max_tokens, tools=None, json_mode=False, tim
             raise CognitionUnavailable('turn_ownership_lost')
         value['request_id'] = request_id
         value['_billing_state'] = 'settled' if cost is not None else 'unknown'
-        effort = body.get('output_config', {}).get('effort') if native else body.get('reasoning_effort')
+        effort = (body.get('output_config', {}).get('effort') if native
+                  else body.get('reasoning', {}).get('effort') if responses else body.get('reasoning_effort'))
         if effort is not None:
             value['_requested_reasoning_effort'] = effort
         report(value['_billing_state'])

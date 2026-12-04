@@ -112,7 +112,7 @@ def load_profile(path,*,clock=time.time,audit_costs=True,_market_rates=None,text
         media_modes.add('text_only')
     if media_mode not in media_modes:
         raise CognitionUnavailable('provider_media_mode_unverified')
-    if media_mode == INTERLEAVED_SPEECH and raw.get('wire_protocol', 'openai') != 'openai':
+    if media_mode == INTERLEAVED_SPEECH and raw.get('wire_protocol', 'openai') not in ('openai', 'responses'):
         raise CognitionUnavailable('provider_media_protocol_invalid')
     if audit_costs:
         request_limit=amount(raw.get('per_request_usd_limit','.02'))
@@ -225,7 +225,7 @@ def load_duty_profile(config, *, qq_text=False, review=False, review_haiku=False
         protocol = raw.get('wire_protocol', 'openai')
         if (model not in models or raw['base_url'].rstrip('/') != ORIGINAL_RELAY_URL
                 or not raw.get('single_pass')
-                or protocol not in ({'openai', 'anthropic'} if review else {'openai'})
+                or protocol not in ({'openai', 'anthropic'} if review else {'openai', 'responses'})
                 or (protocol == 'anthropic' and (raw['output_limit_parameter'] != 'max_tokens'
                                                 or raw.get('reasoning_effort') is not None))):
             raise CognitionUnavailable('companion_duty_profile_invalid')

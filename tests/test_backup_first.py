@@ -60,7 +60,11 @@ class OneOffFailureTests(unittest.TestCase):
 
 
 class Unavailable(Exception):
-    pass
+    def __init__(self, code='unavailable', http_status=None):
+        super().__init__(code)
+        self.code = code
+        if http_status is not None:
+            self.http_status = http_status
 
 
 SEND_SCHEMA = {'type': 'object', 'properties': {'text': {'type': 'string'}}}
@@ -80,9 +84,23 @@ def answer(content):
             'message': {'role': 'assistant', 'content': content}}], 'usage': {'prompt_tokens': 9}}
 
 
+def native(*calls):
+    tool_calls = [{'id': ident, 'type': 'function', 'function': {'name': name, 'arguments': json.dumps(args)}}
+                  for ident, name, args in calls]
+    return {'model': 'gemini-4-hydrogen', 'choices': [{'finish_reason': 'tool_calls',
+            'message': {'role': 'assistant', 'content': '', 'tool_calls': tool_calls}}], 'usage': {'prompt_tokens': 9}}
+
+
 class PromptedToolTests(unittest.TestCase):
-    def run_request(self, payload, primary):
+    def setUp(self):
+        patcher = patch.dict(video_hydrogen._RELAY_CALL_IDS, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def run_request(self, payload, *answers, responses=False):
+        """answers: what the relay returns per request (an exception is raised)."""
         seen = {'primary': [], 'standby': 0}
+        answers = list(answers)
 
         def run_text_duty(config, lane, generate, standby, *, allow_hydrogen=True):
             try:
@@ -91,8 +109,13 @@ class PromptedToolTests(unittest.TestCase):
                 return standby(exc)
 
         def complete_primary(config, model, rows, **options):
+            if options.get('tools') and not responses:
+                raise Unavailable('provider_native_tools_unsupported')
             seen['primary'].append((rows, options))
-            return primary
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
 
         def complete(settings, rows, **options):
             seen['standby'] += 1
@@ -152,8 +175,53 @@ class PromptedToolTests(unittest.TestCase):
     def test_media_turns_skip_the_text_only_channel(self):
         payload = dict(TOOL_PAYLOAD, contents=[{'role': 'user', 'parts': [
             {'text': '看图'}, {'inlineData': {'mimeType': 'image/png', 'data': 'AAAA'}}]}])
-        seen, result = self.run_request(payload, answer('{}'))
-        self.assertEqual((seen['primary'], seen['standby']), ([], 1))
+        for responses in (False, True):
+            seen, result = self.run_request(payload, answer('{}'), responses=responses)
+            self.assertEqual((seen['primary'], seen['standby']), ([], 1))
+
+
+FIRST_ROUND = dict(TOOL_PAYLOAD, contents=TOOL_PAYLOAD['contents'][:1])
+
+
+class NativeResponsesToolTests(PromptedToolTests):
+    def test_responses_profile_gets_native_tools_with_readable_names(self):
+        seen, result = self.run_request(FIRST_ROUND, native(('call_r1', 'time_now', {})), responses=True)
+        self.assertEqual(PromptedToolTests.call_of(result), ('time.now', {}))
+        self.assertEqual(result['_provider'], video_hydrogen.HYDROGEN_PROVIDER)
+        rows, options = seen['primary'][0]
+        self.assertEqual([tool['function']['name'] for tool in options['tools']], ['time_now', 'reply_send'])
+        self.assertNotIn('json_mode', options)
+        self.assertNotIn('工具调用方式', json.dumps(rows, ensure_ascii=False))
+        self.assertIn('call_r1', video_hydrogen._RELAY_CALL_IDS)
+
+    def test_relay_issued_history_is_replayed_natively(self):
+        video_hydrogen._RELAY_CALL_IDS['c0'] = None
+        seen, result = self.run_request(TOOL_PAYLOAD, native(('call_r2', 'reply_send', {'text': '21:05 喵'})),
+                                        responses=True)
+        self.assertEqual(PromptedToolTests.call_of(result), ('reply.send', {'text': '21:05 喵'}))
+        rows, options = seen['primary'][0]
+        call = rows[2]['tool_calls'][0]
+        self.assertEqual((call['id'], call['function']['name']), ('c0', 'time_now'))
+        self.assertEqual(rows[3]['tool_call_id'], 'c0')
+
+    def test_foreign_history_or_a_refused_replay_uses_prompted_tools(self):
+        prompted = answer('{"tool_calls": [{"name": "reply.send", "arguments": {"text": "喵"}}]}')
+        seen, result = self.run_request(TOOL_PAYLOAD, prompted, responses=True)
+        self.assertEqual(len(seen['primary']), 1)
+        self.assertIsNone(seen['primary'][0][1]['tools'])
+        self.assertEqual(PromptedToolTests.call_of(result), ('reply.send', {'text': '喵'}))
+        video_hydrogen._RELAY_CALL_IDS['c0'] = None
+        seen, result = self.run_request(TOOL_PAYLOAD, Unavailable('provider_http_409', 409), prompted,
+                                        responses=True)
+        self.assertEqual([options['tools'] is None for _, options in seen['primary']], [False, True])
+        self.assertEqual(PromptedToolTests.call_of(result), ('reply.send', {'text': '喵'}))
+
+    def test_unknown_native_tool_or_other_failures_go_to_standby(self):
+        for reply in (native(('call_x', 'shell_run', {})), Unavailable('provider_http_502', 502)):
+            with self.subTest(reply=reply):
+                seen, result = self.run_request(FIRST_ROUND, reply, responses=True)
+                self.assertEqual((len(seen['primary']), seen['standby']), (1, 1))
+                self.assertEqual(PromptedToolTests.call_of(result), ('reply.send', {'text': 'sol'}))
 
 
 if __name__ == '__main__':

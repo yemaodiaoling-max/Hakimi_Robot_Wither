@@ -1,5 +1,6 @@
 """Serve QQ's native tool loop through an independent backup API or companion duty."""
 import json
+import re
 import sqlite3
 import ssl
 import sys
@@ -169,6 +170,62 @@ def _prompted_value(value, name_map):
     choice = dict(value['choices'][0], finish_reason='tool_calls',
                   message={'role': 'assistant', 'content': None, 'tool_calls': native})
     return dict(value, choices=[choice])
+
+
+# The relay replays a tool round only with call ids it issued itself (HTTP 409 otherwise).
+_RELAY_CALL_IDS = {}
+_RELAY_CALL_LIMIT = 4096
+
+
+def _has_media(rows):
+    return any(isinstance(row.get('content'), list) and any(block.get('type') != 'text' for block in row['content'])
+               for row in rows)
+
+
+def _relay_history(rows):
+    return all(call['id'] in _RELAY_CALL_IDS for row in rows for call in row.get('tool_calls') or [])
+
+
+def _remember_relay_calls(value):
+    for call in value['choices'][0]['message'].get('tool_calls') or []:
+        _RELAY_CALL_IDS[call['id']] = None
+    while len(_RELAY_CALL_IDS) > _RELAY_CALL_LIMIT:
+        del _RELAY_CALL_IDS[next(iter(_RELAY_CALL_IDS))]
+
+
+def _aliases(tools, name_map):
+    """Readable function names for Hydrogen (reply.send -> reply_send), keyed by wire name."""
+    aliases = {}
+    for tool in tools:
+        wire = tool['function']['name']
+        alias = base = re.sub(r'[^A-Za-z0-9_-]', '_', name_map[wire])[:60]
+        number = 1
+        while alias in aliases.values():
+            number += 1
+            alias = f'{base}_{number}'
+        aliases[wire] = alias
+    return aliases
+
+
+def _aliased_call(call, names):
+    return dict(call, function=dict(call['function'], name=names[call['function']['name']]))
+
+
+def _native_request(rows, tools, aliases):
+    rows = [dict(row, tool_calls=[_aliased_call(call, aliases) for call in row['tool_calls']])
+            if row.get('tool_calls') else row for row in rows]
+    tools = [dict(tool, function=dict(tool['function'], name=aliases[tool['function']['name']])) for tool in tools]
+    return rows, tools
+
+
+def _native_value(value, aliases):
+    wire = {alias: name for name, alias in aliases.items()}
+    choice = value['choices'][0]
+    calls = choice['message'].get('tool_calls') or []
+    if any(call['function']['name'] not in wire for call in calls):
+        raise ValueError('native_tools_unknown_call')
+    message = dict(choice['message'], tool_calls=[_aliased_call(call, wire) for call in calls])
+    return dict(value, choices=[dict(choice, message=message)])
 
 
 def _result(value, name_map, provider, prior_ids, *, anthropic_route=None):
@@ -371,9 +428,38 @@ def request(session, payload, timeout, settings, root):
                 session.last_error = {'provider': provider, 'model': primary_model,
                                       'message': provider + '_failed'}
             limits = dict(options, max_tokens=2048) if recover else options
-            # The relay's Hydrogen channel runs API tools itself ("not enabled for server
-            # external") and returns prose, so its tools travel in the prompt instead.
-            prompted = bool(declarations) and primary_model in HYDROGEN_MODELS
+            stop = time.monotonic() + remaining
+            watch = (lambda: True) if recover else progress
+            hydrogen_tools = bool(declarations) and primary_model in HYDROGEN_MODELS
+            if hydrogen_tools and _has_media(rows):
+                # The relay's Hydrogen channel is text-only; let the standby model read media.
+                raise companion_text.CognitionUnavailable('companion_qq_prompt_tools_unavailable')
+            if hydrogen_tools and _relay_history(rows):
+                # Over the Responses protocol the relay passes tools through natively.
+                aliases = _aliases(declarations, name_map)
+                native_rows, native_tools = _native_request(rows, declarations, aliases)
+                try:
+                    value = companion_text.complete_primary(config, primary_model, native_rows,
+                                                            **dict(limits, tools=native_tools),
+                                                            timeout=remaining, progress=watch)
+                except companion_text.CognitionUnavailable as exc:
+                    # Chat Completions profile, or a history the relay refuses to replay.
+                    if (getattr(exc, 'code', None) != 'provider_native_tools_unsupported'
+                            and getattr(exc, 'http_status', None) != 409):
+                        raise
+                else:
+                    try:
+                        value = _native_value(value, aliases)
+                        result = _result(value, name_map, provider, prior_ids)
+                    except (ValueError, KeyError, TypeError, AttributeError, IndexError):
+                        raise companion_text.CognitionUnavailable('companion_qq_invalid_response') from None
+                    _remember_relay_calls(value)
+                    return result
+                remaining = stop - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError('model_response_timeout')
+            # Otherwise the tools and earlier tool rounds travel in the prompt.
+            prompted = hydrogen_tools
             request_rows = rows
             if prompted:
                 try:
@@ -382,7 +468,7 @@ def request(session, payload, timeout, settings, root):
                     raise companion_text.CognitionUnavailable('companion_qq_prompt_tools_unavailable') from None
                 limits = dict(limits, tools=None, json_mode=True)
             value = companion_text.complete_primary(config, primary_model, request_rows, **limits, timeout=remaining,
-                                                    progress=(lambda: True) if recover else progress)
+                                                    progress=watch)
             try:
                 if prompted:
                     value = _prompted_value(value, name_map)

@@ -78,7 +78,8 @@ class OpenAICompatibleClient:
         self.send_json_mode=send_json_mode
         self.allow_long_text_output=allow_long_text_output is True
         self.retain_frames_without_speech = retain_frames_without_speech is True
-        if wire_protocol not in {'openai','anthropic','responses'} or (wire_protocol in {'anthropic','responses'} and media_mode not in {'frames_transcript','text_only'}):
+        text_modes={'frames_transcript','text_only'}|({INTERLEAVED_SPEECH} if wire_protocol=='responses' else set())
+        if wire_protocol not in {'openai','anthropic','responses'} or (wire_protocol in {'anthropic','responses'} and media_mode not in text_modes):
             raise ValueError('unsupported provider protocol')
         self.wire_protocol=wire_protocol
         self.require_usage=require_usage is not False and not self.usage_panel_actual_cost
