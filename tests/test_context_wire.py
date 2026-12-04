@@ -39,3 +39,21 @@ class ContextWireTests(unittest.TestCase):
         for text in ['普通文字\n代码', '{"a":1,"a":2}', '{"x":NaN}', '123']:
             receipt = {'stdout': text}
             self.assertEqual(compact_tool_result(receipt), receipt)
+
+    def test_factored_table_format_stays_prefix_stable_when_new_speaker_appends(self):
+        base = [
+            dict(message_id=f'm{i}', user_id=str(20001 + (i % 3)), nickname=f'群友{(i % 3) + 1}',
+                 time=f'12-04 11:00:{i:02d}', text=f'第{i}句消息')
+            for i in range(1, 13)
+        ]
+        turn1 = json.dumps(lossless_context({'recent_context_messages': base})['recent_context_messages'],
+                           ensure_ascii=False, separators=(',', ':'))
+        extra = dict(message_id='m13', user_id='999999999', nickname='新来群友',
+                     time='12-04 11:01:00', text='新发言')
+        turn2 = json.dumps(lossless_context({'recent_context_messages': base + [extra]})['recent_context_messages'],
+                           ensure_ascii=False, separators=(',', ':'))
+        # Format must not flip from factored speaker table to unfactored table;
+        # all 12 prior rows stay byte-identical at the prefix.
+        prefix_marker = '第12句消息"]'
+        idx = turn1.index(prefix_marker) + len(prefix_marker)
+        self.assertEqual(turn1[:idx], turn2[:idx])

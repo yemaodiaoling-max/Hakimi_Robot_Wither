@@ -359,8 +359,9 @@ def lossless_context(context):
         def wire(value):
             return json.dumps(value, ensure_ascii=False, separators=(',', ':'))
         candidates = [messages, table]
-        # Factor only repeated identity pairs. Keep every other column, missing
-        # field marker and message-order reference unchanged and reversible.
+        # Factor identity pairs into a trailing speaker table so `rows` stays
+        # append-only and format-stable across turns for prompt-cache prefix hits.
+        factored = None
         if 'user_id' in columns and 'nickname' in columns and 'speaker' not in columns:
             uid, nick = columns.index('user_id'), columns.index('nickname')
             if all('user_id' in row and 'nickname' in row
@@ -384,8 +385,12 @@ def lossless_context(context):
                     factored['missing_fields'] = {
                         index: [identity_columns.index(columns[i]) for i in absent]
                         for index, absent in missing.items()}
+        if factored is not None and len(messages) >= 3 and len(wire(factored)) < len(wire(messages)):
+            result[key] = factored
+        else:
+            if factored is not None:
                 candidates.append(factored)
-        result[key] = min(candidates, key=lambda value: len(wire(value)))
+            result[key] = min(candidates, key=lambda value: len(wire(value)))
     # Idempotent: the Vertex prompt applies it again to the same value.
     return reference_timeline_excerpts(result)
 

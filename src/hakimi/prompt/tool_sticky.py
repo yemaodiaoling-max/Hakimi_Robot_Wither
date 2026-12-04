@@ -13,7 +13,7 @@ import threading
 import time
 from pathlib import Path
 
-WINDOW_SECONDS = 45 * 60
+WINDOW_SECONDS = 6 * 3600
 MAX_SESSIONS = 256
 MAX_TOOLS = 64
 # Re-writing an unchanged set is skipped until its timestamps are this old.

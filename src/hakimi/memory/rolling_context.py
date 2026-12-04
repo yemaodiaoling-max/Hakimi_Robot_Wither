@@ -311,6 +311,7 @@ def advance_rolling_window(
     store=None,
     now: float | None = None,
     limit: int = STEADY_WINDOW_LIMIT,
+    max_limit: int | None = None,
 ) -> tuple[list[dict], dict]:
     """Smoothly advance the constant-water-level rolling context window.
 
@@ -340,8 +341,59 @@ def advance_rolling_window(
             seen_ids.add(mid)
         incoming.append(m)
 
-    # Determine steady messages window (keeping most recent `limit` messages)
-    if len(incoming) > limit:
+    # Determine steady messages window. When max_limit > limit, preserve the
+    # entire previous window prefix verbatim and append only newer messages
+    # (preventing speaker-route holes or per-turn sliding from invalidating the
+    # LLM prompt cache) until exceeding max_limit, then batch-evict to `limit`.
+    anchored = None
+    if max_limit is not None and max_limit > limit:
+        prev_ids = [str(mid) for mid in state.get("window_ids", []) if mid]
+        prev_snaps = state.get("window_snapshots", [])
+        if prev_ids and (not prev_snaps or len(prev_ids) == len(prev_snaps)):
+            from hakimi.core.context_window import chronological_rows
+            raw_timeline = [
+                m for m in (candidate_messages or [])
+                if isinstance(m, dict) and m.get("session_key", session) == session
+            ]
+            raw_timeline.extend(incoming)
+            timeline: list[dict] = []
+            tl_seen: set[str] = set()
+            for m in chronological_rows(raw_timeline):
+                mid = str(m.get("message_id", ""))
+                if mid and mid in tl_seen:
+                    continue
+                if mid:
+                    tl_seen.add(mid)
+                timeline.append(m)
+            by_id = {str(m.get("message_id", "")): (i, m) for i, m in enumerate(timeline) if m.get("message_id")}
+            if all(mid in by_id for mid in prev_ids):
+                prev_rows = [by_id[mid][1] for mid in prev_ids]
+                first_prev_idx = by_id[prev_ids[0]][0]
+                last_prev_idx = by_id[prev_ids[-1]][0]
+                incoming_indices = [
+                    by_id[str(m.get("message_id", ""))][0]
+                    for m in incoming
+                    if m.get("message_id") and str(m.get("message_id", "")) in by_id
+                ]
+                end_idx = max(incoming_indices) if incoming_indices else (len(timeline) - 1)
+                prev_set = set(prev_ids)
+                after_rows = [
+                    m for m in timeline[last_prev_idx + 1:max(last_prev_idx, end_idx) + 1]
+                    if str(m.get("message_id", "")) not in prev_set
+                ]
+                candidate_window = prev_rows + after_rows
+                target_id = str((target or {}).get("message_id", ""))
+                cand_ids = {str(m.get("message_id", "")) for m in candidate_window if m.get("message_id")}
+                if len(candidate_window) <= max_limit and (not target_id or target_id in cand_ids):
+                    evicted_before = [
+                        m for m in timeline[:first_prev_idx]
+                        if str(m.get("message_id", "")) not in cand_ids
+                    ]
+                    anchored = (candidate_window, evicted_before)
+
+    if anchored is not None:
+        steady_messages, newly_evicted_raw = anchored
+    elif len(incoming) > limit:
         steady_messages = incoming[-limit:]
         newly_evicted_raw = incoming[:-limit]
     else:

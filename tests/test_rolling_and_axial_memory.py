@@ -90,6 +90,37 @@ class RollingContextTests(unittest.TestCase):
         self.assertTrue(len(state_r2["just_scrolled_out"]) > 0)
         self.assertTrue(all(line.startswith("[刚滑出]") for line in state_r2["just_scrolled_out"]))
 
+
+    def test_anchored_rolling_window_preserves_prefix_until_max_limit(self):
+        session = "group:10099"
+        now = 1731200000.0
+        def make_msgs(end):
+            return [
+                {"message_id": f"msg_{i}", "user_id": f"user_{i % 3}", "nickname": f"群友{i % 3}",
+                 "text": f"对话内容_{i}", "received_at": now + i * 10}
+                for i in range(1, end + 1)
+            ]
+
+        c1 = make_msgs(12)
+        s1, _ = advance_rolling_window(self.base, session, c1, c1, c1[-1], store=self.store, now=now + 200, limit=12, max_limit=20)
+        self.assertEqual([m["message_id"] for m in s1], [f"msg_{i}" for i in range(1, 13)])
+
+        # Select_context trims to 12 (msg_4..msg_15), but anchored window keeps msg_1..msg_15 for cache prefix stability!
+        c2 = make_msgs(15)
+        s2, _ = advance_rolling_window(self.base, session, c2, c2[-12:], c2[-1], store=self.store, now=now + 230, limit=12, max_limit=20)
+        self.assertEqual([m["message_id"] for m in s2], [f"msg_{i}" for i in range(1, 16)])
+
+        # Up to max_limit=20 still keeps leading anchor msg_1 intact
+        c3 = make_msgs(20)
+        s3, _ = advance_rolling_window(self.base, session, c3, c3[-12:], c3[-1], store=self.store, now=now + 280, limit=12, max_limit=20)
+        self.assertEqual([m["message_id"] for m in s3], [f"msg_{i}" for i in range(1, 21)])
+
+        # Exceeding max_limit=20 batch-evicts back down to limit=12 (msg_10..msg_21)
+        c4 = make_msgs(21)
+        s4, st4 = advance_rolling_window(self.base, session, c4, c4[-12:], c4[-1], store=self.store, now=now + 300, limit=12, max_limit=20)
+        self.assertEqual([m["message_id"] for m in s4], [f"msg_{i}" for i in range(10, 22)])
+        self.assertTrue(len(st4["just_scrolled_out"]) > 0)
+
     def test_evicted_buffer_automatic_persistence_and_relay_summary(self):
         session = "group:20002"
         now = 1731200000.0
@@ -162,6 +193,28 @@ class RollingContextTests(unittest.TestCase):
         self.assertEqual(relative_label(now - 30, now=now), "刚才")
         self.assertEqual(relative_label(now - 900, now=now), "15分钟前")
         self.assertIn("天前", relative_label(now - 86400 * 3, now=now))
+
+    def test_anchored_window_resists_speaker_route_holes_in_selected_messages(self):
+        session = "group:88890"
+        now = 1790000000.0
+        msgs = [
+            {
+                "session_key": session,
+                "message_id": f"h{i}",
+                "user_id": str(300 + (i % 3)),
+                "nickname": f"群友{i % 3}",
+                "text": f"消息{i}",
+                "received_at": now + i * 10,
+            }
+            for i in range(1, 16)
+        ]
+        s1, _ = advance_rolling_window(self.base, session, msgs[:12], msgs[:12], msgs[11], store=self.store, now=now + 200, limit=12, max_limit=20)
+        self.assertEqual([m["message_id"] for m in s1], [f"h{i}" for i in range(1, 13)])
+
+        # Simulate select_context keeping h1 while punching holes (dropping h2) for speaker diversity
+        sparse_selected = [msgs[0]] + msgs[2:13]
+        s2, _ = advance_rolling_window(self.base, session, msgs[:13], sparse_selected, msgs[12], store=self.store, now=now + 230, limit=12, max_limit=20)
+        self.assertEqual([m["message_id"] for m in s2], [f"h{i}" for i in range(1, 14)])
 
     def test_build_memory_axes_structure(self):
         notes = [

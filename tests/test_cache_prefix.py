@@ -60,20 +60,23 @@ class PrefixTests(unittest.TestCase):
         self.assertIsNone(DEFENSIVE.search(head))
         self.assertNotIn('外部网页原句', head)
         self.assertNotIn('QQ 引用原话', head)
-        self.assertEqual(list(data)[:5], [
-            'chat_order', 'group_style', 'genshin_current_version', 'group_guidance', 'session_key',
+        self.assertEqual(list(data)[:6], [
+            'chat_order', 'turn_notes', 'group_style', 'genshin_current_version', 'group_guidance', 'session_key',
         ])
         self.assertEqual(list(data)[-1], 'current_time_at_wake')
-        self.assertLess(list(data).index('session_key'), list(data).index('turn_notes'))
-        self.assertLess(list(data).index('turn_notes'), list(data).index('recent_context_messages'))
+        self.assertLess(list(data).index('turn_notes'), list(data).index('group_style'))
+        self.assertLess(list(data).index('session_key'), list(data).index('recent_context_messages'))
         self.assertEqual(data.pop('group_guidance'), instructions(prompt_context.lore_guidance(context)))
         notes = data.pop('turn_notes')
         self.assertIn('风格提醒 a。', notes)
         self.assertTrue(any('sticker_a.png' in note for note in notes))
-        self.assertTrue(any('Carbon深度推理就绪' in note for note in notes))
+        self.assertFalse(any('Carbon深度推理就绪' in note for note in notes))
+        self.assertFalse(any('管理员指令服从' in note for note in notes))
         late = data.pop('late_turn_notes')
         self.assertTrue(any('stickers.collect' in note for note in late))
         self.assertTrue(any('本轮可以发表情包' in note for note in late))
+        self.assertTrue(any('Carbon深度推理就绪' in note for note in late))
+        self.assertTrue(any('管理员指令服从' in note for note in late))
         self.assertTrue(any('本轮才有' not in note for note in notes))
         self.assertEqual(prompt.count(context['admin_guidance_text']), 1)
         expected = positive_context(context)
@@ -86,17 +89,28 @@ class PrefixTests(unittest.TestCase):
         prompt = self.render(context)
         data = json.loads(prompt.rsplit('\n', 1)[1])
         self.assertNotIn('admin_guidance_text', data)
-        self.assertIn('用亲近的口吻接话。', data['turn_notes'])
+        self.assertNotIn('用亲近的口吻接话。', data['turn_notes'])
+        self.assertIn('用亲近的口吻接话。', data['late_turn_notes'])
         self.assertEqual(prompt.count('用亲近的口吻接话'), 1)
 
-    def test_same_group_prefix_survives_chat_memory_time_and_reminder_changes(self):
+    def test_same_group_prefix_survives_chat_memory_time_model_and_speaker_changes(self):
+        friend_ctx = self.turn(label='甲')
+        friend_ctx['voice_continuity'] = '普通群友语气提醒'
+        owner_ctx = self.turn(label='乙')
+        owner_ctx['_stable_group_style'] = dict(owner_ctx['group_style'])
+        owner_ctx['_owner_style_override'] = {'tone': '软萌亲近'}
+        owner_ctx['group_style'] = dict(owner_ctx['group_style'], tone='软萌亲近')
+        owner_ctx['admin_guidance_text'] = '【管理员指令服从】保留这份原文。'
         prefix = os.path.commonprefix([
-            self.render(self.turn(label='甲'), label='a'),
-            self.render(self.turn(label='乙'), label='b', selected_model='gemini-4-carbon'),
+            self.render(friend_ctx, label='a'),
+            self.render(owner_ctx, label='a', selected_model='gemini-4-carbon'),
         ])
+        self.assertIn('sticker_a.png', prefix)
         self.assertIn('原神考据与最新正式版本基线', prefix)
         self.assertIn('"session_key":"group:1"', prefix)
-        self.assertNotIn('sticker_a.png', prefix)
+        self.assertNotIn('软萌亲近', prefix)
+        self.assertNotIn('普通群友语气提醒', prefix)
+        self.assertNotIn('Carbon深度推理就绪', prefix)
 
     def test_unchanged_menu_stays_in_the_prefix_when_chat_and_memory_change(self):
         prefix = os.path.commonprefix([
@@ -151,15 +165,17 @@ class PrefixTests(unittest.TestCase):
         prefix = os.path.commonprefix([self.render(mention), self.render(followup)])
         self.assertIn('sticker_a.png', prefix)
 
-    def test_cross_group_prefix_shares_only_matching_profile_and_lore(self):
-        lore_first = self.render(self.turn())
-        lore_second = self.render(self.turn('group:2', label='乙'), label='b')
-        study = self.render(self.turn('group:3', profile='study_calm', label='丙'), label='c')
+    def test_cross_group_prefix_shares_global_menu_and_matching_profile_lore(self):
+        lore_first = self.render(self.turn(), label='a')
+        lore_second = self.render(self.turn('group:2', label='乙'), label='a')
+        study = self.render(self.turn('group:3', profile='study_calm', label='丙'), label='a')
         prefix = os.path.commonprefix([lore_first, lore_second])
+        self.assertIn('sticker_a.png', prefix)
         self.assertIn('原神考据与最新正式版本基线', prefix)
         self.assertTrue(prefix.endswith('"session_key":"group:'))
         general = os.path.commonprefix([lore_first, lore_second, study])
         self.assertIn('"chat_order"', general)
+        self.assertIn('sticker_a.png', general)
         self.assertNotIn('原神考据与最新正式版本基线', study)
         self.assertNotIn('"session_key"', general)
 

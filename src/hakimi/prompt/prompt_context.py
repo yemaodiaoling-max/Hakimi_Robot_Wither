@@ -319,9 +319,12 @@ def build_context(data, base=BASE_DIR, now=None, *, self_history_snapshot=None):
             store_inst = get_store(str(Path(base).resolve()))
         except Exception:
             pass
+        window_cfg = data.get("listening_window")
+        fixed_selection = isinstance(window_cfg, dict) and isinstance(window_cfg.get("selected_message_ids"), list)
         messages, rolling_state = advance_rolling_window(
             Path(base), session, data.get("recent_context_messages", []),
-            selected_messages, target, store=store_inst, now=now, limit=12
+            selected_messages, target, store=store_inst, now=now,
+            limit=12, max_limit=None if fixed_selection else 20,
         )
         if followups:
             present = {str(row.get('message_id')) for row in messages}
@@ -501,12 +504,14 @@ def build_context(data, base=BASE_DIR, now=None, *, self_history_snapshot=None):
         if pet_ctx:
             context["desktop_pet_continuity"] = pet_ctx
         if not _OWNER_TECH_TURN_RE.search(str(target.get("text", ""))):
-            context["group_style"] = dict(
-                context.get("group_style", {}),
-                tone=f"像趴在{OWNER_SHORT}电脑桌面上的自家猫系同伴：软萌亲近、俏皮打趣又接住情绪，自然带点‘啦/呀/呢/哦’的温度",
-                humor="轻哼打趣他的熬夜、撒娇或桌面近况，嘴上轻轻逗他但话里透着护短和惦记",
-                cat_identity="嘴硬心软、被他哄两句就悄悄翘尾巴的贴身小猫，省去生硬冷怼和机箱套话",
-            )
+            owner_override = {
+                "tone": f"像趴在{OWNER_SHORT}电脑桌面上的自家猫系同伴：软萌亲近、俏皮打趣又接住情绪，自然带点‘啦/呀/呢/哦’的温度",
+                "humor": "轻哼打趣他的熬夜、撒娇或桌面近况，嘴上轻轻逗他但话里透着护短和惦记",
+                "cat_identity": "嘴硬心软、被他哄两句就悄悄翘尾巴的贴身小猫，省去生硬冷怼和机箱套话",
+            }
+            context["_stable_group_style"] = dict(context.get("group_style", {}))
+            context["_owner_style_override"] = owner_override
+            context["group_style"] = dict(context.get("group_style", {}), **owner_override)
             context["selected_real_dialogues"] = [dict(item) for item in _DESKTOP_PET_OWNER_EXAMPLES]
     else:
         voice = voice_continuity(social.get('band'), session, messages, target)
@@ -631,6 +636,8 @@ def render_prompt(data,base=BASE_DIR,claim=None,*,cli_label=None,wait_after_turn
     footer=f'\n本轮参数：--session "{data["session_key"]}" --turn "{claim["token"]}"' if claim else ''
     context = dict(context)
     admin_note = context.pop('admin_guidance_text', '') or ''  # sent once, as raw text below
+    context.pop('_stable_group_style', None)
+    context.pop('_owner_style_override', None)
     names = None
     from hakimi.tools.daily_report_intent import MARKER as DR_MARKER, evaluate_injection
     dr_decision = evaluate_injection(data, base, claim=claim)
@@ -730,48 +737,52 @@ def render_vertex_prompt(data, base=BASE_DIR, claim=None, *, selected_model=None
              '首泡2–4字破冰，后接短句。省略Markdown及裸LaTeX。长推导、复杂排版或深度演算用math.send出图，'
              'before/after写图外极短口语。静默用reply.skip。回复与记笔记可并行，有值得留的细节用memory.remember或memory.social_append。\n'
              'listening_window是被@后的收集轮次，接话随轮次渐短。冷群结合群名、历史和近期尝试起话题，互动成功可记入群记忆。\n')
+    # Cacheable head notes: only global/daily-stable items belong in turn_notes;
+    # per-turn, per-speaker (owner), and per-model notes go to late_turn_notes.
     notes = [instructions(gemini_style_feedback(base))]
-    # Admin guidance is sent exactly once, as a turn note (not also as a key).
     context = dict(context)
+    stable_group_style = context.pop('_stable_group_style', None)
+    owner_style_override = context.pop('_owner_style_override', None)
     filtered_admin_note = instructions(context.pop('admin_guidance_text', '') or '')
-    if filtered_admin_note.strip():
-        notes.append(filtered_admin_note)
-    # Stable menu stays in the cacheable head; the per-turn allowed/denied
-    # decision goes to the tail.
     notes.append(_sticker_menu(context, base))
     late_notes = [_sticker_status(context, base)]
+    if filtered_admin_note.strip():
+        late_notes.append(filtered_admin_note)
     if selected_model == 'gemini-4-carbon':
         carbon_note = (
             '\n【Carbon深度推理就绪】直接以哈基米身份给出精炼透彻的分析，省略关于模型调用或切换背景的说明。'
             'reply.send用|拆2–4个纯口语短泡；长文、Markdown及LaTeX仅放进math.send。\n'
         )
-        notes.append(carbon_note)
+        late_notes.append(carbon_note)
     if context.get('trusted_image_paths'):
         late_notes.append('\n可按语境调用stickers.collect收藏群友本轮发送的图片，用image填群友发图#后的图片代号，filename填简短英文文件名。\n')
     if dr_decision.get('inject') and dr_decision.get('note'):
         append_tail_note_once(late_notes, dr_decision['note'])
-    shared_fields = ('chat_order', 'group_style', 'genshin_current_version')
-    ordered = {key: context[key] for key in shared_fields if key in context}
-    # Groups with the same profile and lore can share this prefix before the
-    # session identifier. Keep per-turn data and permissions in the same JSON.
-    group_guidance = instructions(lore_guidance(context))
-    if group_guidance:
-        ordered['group_guidance'] = group_guidance
-    if 'session_key' in context:
-        ordered['session_key'] = context['session_key']
-    # Allow-list of keys that are stable for a group; anything else (including
-    # keys added in the future) defaults to the volatile tail.
-    for key in STABLE_CONTEXT_KEYS:
+    ordered = {}
+    # 1) Global daily-static prefix shared across ALL groups, profiles, and users.
+    for key in ('chat_order', *STABLE_CONTEXT_KEYS):
         if key in context and key not in ordered:
             ordered[key] = context[key]
     ordered['turn_notes'] = [note for note in notes if note]
-    # Volatile tail: history first (it slides slowly), per-turn data after it,
-    # wake time last.
+    # 2) Per-profile static prefix shared across groups with the same profile.
+    if 'group_style' in context:
+        ordered['group_style'] = stable_group_style if isinstance(stable_group_style, dict) else context['group_style']
+    if 'genshin_current_version' in context:
+        ordered['genshin_current_version'] = context['genshin_current_version']
+    group_guidance = instructions(lore_guidance(context))
+    if group_guidance:
+        ordered['group_guidance'] = group_guidance
+    # 3) Per-group stable identity & append-only history prefix.
+    if 'session_key' in context:
+        ordered['session_key'] = context['session_key']
     for key in HISTORY_KEYS:
         if key in context:
             ordered[key] = context[key]
+    # 4) Volatile per-turn tail (memory, speaker tone overrides, late notes, wake time).
     ordered.update((key, value) for key, value in context.items()
                    if key not in ordered and key != 'current_time_at_wake')
+    if isinstance(owner_style_override, dict) and owner_style_override:
+        ordered['owner_style_override'] = owner_style_override
     late_notes = [note for note in late_notes if note]
     if late_notes:
         ordered['late_turn_notes'] = late_notes
@@ -804,9 +815,9 @@ def _sticker_menu(context, base):
 
 
 def _menu_seed(context):
-    # The subset rotates daily so different stickers get picked over time, while
-    # every turn of the day shares the same prompt prefix.
-    return str(context.get("session_key", "")) + datetime.now(CHAT_ZONE).strftime("%Y-%m-%d")
+    # Rotate daily across all sessions so different groups share the same
+    # sticker menu inside the cacheable global prompt prefix.
+    return datetime.now(CHAT_ZONE).strftime("%Y-%m-%d")
 
 
 def _sticker_section(context, base):
