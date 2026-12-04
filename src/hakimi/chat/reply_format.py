@@ -12,6 +12,19 @@ MAX_REPLY_SEGMENTS = 5
 MAX_SEGMENT_CHARS = 4000
 MAX_REPLY_TEXT_CHARS = 12000
 
+_OWN_TOOLS = r'(?:reply\.(?:send|skip)|members\.mention|math\.send|files\.send)'
+# Wire-level tool names, relay errors and a tool-loop post-mortem never belong in QQ.
+_TOOL_DIAGNOSTIC = re.compile(
+    r'tool_f_[0-9a-f]{16}|(?<![0-9a-z])f_[0-9a-f]{48}(?![0-9a-f])'
+    r'|not enabled for server|external_tool_catalog|\binputSchema\b'
+    rf'|{_OWN_TOOLS}.{{0,12}}(?:工具|调用|tool)|(?:工具|调用|tool).{{0,12}}{_OWN_TOOLS}',
+    re.I)
+
+
+def tool_diagnostic(text):
+    """True when a would-be reply is an explanation of the tool loop, not chat."""
+    return isinstance(text, str) and bool(_TOOL_DIAGNOSTIC.search(text))
+
 
 def group_reply_rules(session, config):
     if not isinstance(session, str) or not session.startswith('group:'):

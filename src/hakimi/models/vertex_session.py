@@ -21,6 +21,7 @@ import uuid
 from urllib.error import HTTPError
 from urllib.request import Request, build_opener, HTTPSHandler, ProxyHandler
 
+from hakimi.chat.reply_format import tool_diagnostic
 from hakimi.core.http import NoRedirect as _NoRedirect
 from hakimi.models.tool_history import compact_contents
 from hakimi.models.vertex_model import QQ_REPLY_WAIT_FACTOR
@@ -654,6 +655,9 @@ class VertexSession:
                             output = {'error': 'drawing_unconfirmed'}
                         elif review and call['name'] not in available_names:
                             output = {'error': 'review_tool_not_allowed'}
+                        elif call['name'] == 'reply.send' and tool_diagnostic(call_args.get('text')):
+                            output = {'error': 'internal_text_not_sent',
+                                      'message': '这段是工具/系统说明，群友看不懂也不该看到；只发给群友的那句回复。'}
                         elif progress and call['name'] not in progress.delivery and (progress.calls >= 18 or progress.closing):
                             output = {'error': 'research_complete', 'message': '请用已取得的结果作答。'}
                         else:
@@ -770,6 +774,10 @@ class VertexSession:
                 if final_text and not submitted and not skipped and not review:
                     if not coordinator.record_progress(claim['token']):
                         raise RuntimeError('vertex_turn_ownership_lost')
+                    if tool_diagnostic(final_text):
+                        # A relay that broke the tool loop narrates it; let fallback answer instead.
+                        self.last_error = {'code': 'vertex_tool_diagnostic_text'}
+                        raise RuntimeError('vertex_tool_diagnostic_text')
                     receipt = self.tool_runner('reply.send', {'text': final_text}, claim, tool_remaining())
                     from hakimi.chat.mention_segments import UNRESOLVED, CLARIFY
                     if receipt.get('error') == UNRESOLVED:
