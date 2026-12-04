@@ -96,6 +96,81 @@ class _AnthropicTurn(dict):
         self.anthropic_content = native
 
 
+PROMPT_TOOL_PROTOCOL = (
+    '\n\n【工具调用方式】本轮的工具不走接口，只能这样调用：每次只输出一个 JSON 对象，不要输出任何别的文字：\n'
+    '{"tool_calls": [{"name": "<工具名>", "arguments": {<参数>}}]}\n'
+    '可以一次调用多个工具。工具结果会以 TOOL_RESULT 开头的消息返回，看完再决定下一步。'
+    '要说话就调用 reply.send，不回复就调用 reply.skip，不要把回复直接写成文字。\n可用工具（参数为 JSON Schema）：\n')
+
+
+def _prompted_rows(rows, tools, name_map):
+    """Carry tools and earlier tool rounds as text for a relay that cannot pass tools through."""
+    catalog = json.dumps([{'name': name_map[tool['function']['name']],
+                           'description': tool['function']['description'],
+                           'parameters': tool['function']['parameters']}
+                          for tool in tools], ensure_ascii=False)
+    protocol = PROMPT_TOOL_PROTOCOL + catalog
+    names = {}
+    result = []
+    for row in rows:
+        content = row.get('content')
+        if isinstance(content, list):
+            # The relay's Hydrogen channel is text-only; let the standby model read media.
+            if any(block.get('type') != 'text' for block in content):
+                raise ValueError('prompt_tools_media')
+            content = '\n'.join(block['text'] for block in content)
+        if row['role'] == 'assistant' and row.get('tool_calls'):
+            calls = []
+            for call in row['tool_calls']:
+                name = name_map[call['function']['name']]
+                names[call['id']] = name
+                calls.append({'name': name, 'arguments': json.loads(call['function']['arguments'] or '{}')})
+            text = json.dumps({'tool_calls': calls}, ensure_ascii=False)
+            result.append({'role': 'assistant', 'content': (content + '\n' + text) if content else text})
+        elif row['role'] == 'tool':
+            line = 'TOOL_RESULT ' + json.dumps({'name': names.get(row['tool_call_id'], ''), 'result': content},
+                                               ensure_ascii=False)
+            if result and result[-1]['role'] == 'user' and result[-1]['content'].startswith('TOOL_RESULT '):
+                result[-1] = {'role': 'user', 'content': result[-1]['content'] + '\n' + line}
+            else:
+                result.append({'role': 'user', 'content': line})
+        else:
+            result.append({'role': row['role'], 'content': content or ''})
+    if result and result[0]['role'] == 'system':
+        result[0] = {'role': 'system', 'content': result[0]['content'] + protocol}
+    else:
+        result.insert(0, {'role': 'system', 'content': protocol.lstrip()})
+    return result
+
+
+def _prompted_value(value, name_map):
+    """Turn the JSON tool-call text back into native-shaped tool calls."""
+    message = value['choices'][0]['message']
+    if message.get('tool_calls'):
+        raise ValueError('prompt_tools_native_call')
+    content = message.get('content')
+    if isinstance(content, list):
+        content = ''.join(p.get('text', '') for p in content if p.get('type') == 'text')
+    text = str(content or '').strip()
+    start, end = text.find('{'), text.rfind('}')
+    if start < 0 or end < start:
+        raise ValueError('prompt_tools_no_json')
+    calls = json.loads(text[start:end + 1]).get('tool_calls')
+    if not isinstance(calls, list) or not calls:
+        raise ValueError('prompt_tools_no_calls')
+    wire = {original: name for name, original in name_map.items()}
+    native = []
+    for call in calls:
+        arguments = call.get('arguments', {}) if isinstance(call, dict) else None
+        if not isinstance(arguments, dict) or call.get('name') not in wire:
+            raise ValueError('prompt_tools_invalid_call')
+        native.append({'id': 'call_' + uuid.uuid4().hex, 'type': 'function',
+                       'function': {'name': wire[call['name']], 'arguments': json.dumps(arguments, ensure_ascii=False)}})
+    choice = dict(value['choices'][0], finish_reason='tool_calls',
+                  message={'role': 'assistant', 'content': None, 'tool_calls': native})
+    return dict(value, choices=[choice])
+
+
 def _result(value, name_map, provider, prior_ids, *, anthropic_route=None):
     choices = value['choices']
     strict = anthropic_route is not None or provider in (FLASH_PROVIDER, HYDROGEN_PROVIDER)
@@ -296,9 +371,21 @@ def request(session, payload, timeout, settings, root):
                 session.last_error = {'provider': provider, 'model': primary_model,
                                       'message': provider + '_failed'}
             limits = dict(options, max_tokens=2048) if recover else options
-            value = companion_text.complete_primary(config, primary_model, rows, **limits, timeout=remaining,
+            # The relay's Hydrogen channel runs API tools itself ("not enabled for server
+            # external") and returns prose, so its tools travel in the prompt instead.
+            prompted = bool(declarations) and primary_model in HYDROGEN_MODELS
+            request_rows = rows
+            if prompted:
+                try:
+                    request_rows = _prompted_rows(rows, declarations, name_map)
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    raise companion_text.CognitionUnavailable('companion_qq_prompt_tools_unavailable') from None
+                limits = dict(limits, tools=None, json_mode=True)
+            value = companion_text.complete_primary(config, primary_model, request_rows, **limits, timeout=remaining,
                                                     progress=(lambda: True) if recover else progress)
             try:
+                if prompted:
+                    value = _prompted_value(value, name_map)
                 return _result(value, name_map, provider, prior_ids)
             except (ValueError, KeyError, TypeError, AttributeError, IndexError):
                 raise companion_text.CognitionUnavailable('companion_qq_invalid_response') from None

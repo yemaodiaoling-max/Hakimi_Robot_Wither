@@ -140,9 +140,12 @@ class ArgonSession(VertexSession):
             if not key or self._failure_counted:
                 raise
             self._failure_counted = True
-            duty = hydrogen_duty.record(self._duty_root, self._duty_epoch, key)
-            if duty['mode'] != 'video_hydrogen' or self._defer_vertex_handoff():
+            # Every equivalent failure still counts toward switching the whole duty.
+            hydrogen_duty.record(self._duty_root, self._duty_epoch, key)
+            if self._defer_vertex_handoff():
                 raise
+            # Even a one-off failure lets the backup answer this turn; only if
+            # that also fails does the turn go to the fallback model.
             self._video_turn = True
             # This turn has already sent its real Vertex request.
             return self._video_request(payload, timeout - (time.monotonic() - started))
