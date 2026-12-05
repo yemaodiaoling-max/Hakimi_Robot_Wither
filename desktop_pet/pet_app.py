@@ -68,6 +68,8 @@ POKE_BUBBLES = [
     "戳戳戳，戳什么戳！本喵又不是发声解压玩具！",
 ]
 
+MAX_FEED_ITEMS = 80
+
 
 def _play_mic_beep(start: bool):
     def worker():
@@ -1055,7 +1057,13 @@ class HakimiDesktopPet:
         self.entry.focus_set()
 
     def _scroll_feed_bottom(self):
+        # Keep the feed bounded: Tk on Windows cannot render embedded windows taller than ~32767px.
+        children = self.chat_feed.winfo_children()
+        excess = len(children) - MAX_FEED_ITEMS
+        for widget in children[:max(0, excess)]:
+            widget.destroy()
         self.panel.update_idletasks()
+        self.chat_canvas.configure(scrollregion=self.chat_canvas.bbox("all"))
         self.chat_canvas.yview_moveto(1.0)
 
     def _append_system_note(self, text: str):
