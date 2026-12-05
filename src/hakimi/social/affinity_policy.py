@@ -209,9 +209,14 @@ def apply_manual_curve(db, fields, impact, now, *, previous=_UNSET,
         if previous_assessment_id is not None:
             result['source_assessment_id'] = int(previous_assessment_id)
         return result
+    # Seed increases by the fresh evidence they cite, so the high-band curve
+    # is deterministic for this judgment without a hard ceiling.
+    seed_ids = sorted({int(value) for value in fields.get('evidence', [])} - set(old_ids))
+    seed = ('manual:' + str(fields['target_id']) + ':' + ','.join(map(str, seed_ids))
+            if seed_ids else None)
     policy = adjust_affinity(previous, proposed, impact,
                              fields.get('confidence'), fields.get('reason', ''),
-                             len(fields.get('evidence', [])))
+                             len(fields.get('evidence', [])), seed=seed)
     if previous is not None and proposed != previous:
         new_ids = {int(value) for value in fields.get('evidence', [])} - set(old_ids)
         fresh = []

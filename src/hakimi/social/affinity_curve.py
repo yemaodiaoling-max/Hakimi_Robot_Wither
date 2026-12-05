@@ -8,10 +8,32 @@ Terra/DSH-sourced material never auto-controls behavior.
 
 from __future__ import annotations
 
+import hashlib
 import math
 from typing import Any
 
-__all__ = ["adjust_affinity", "NORM_GUIDANCE"]
+__all__ = [
+    "adjust_affinity",
+    "NORM_GUIDANCE",
+    "high_band_factor",
+    "HIGH_BAND_START",
+    "HIGH_BAND_HALF_LIFE",
+    "HIGH_BAND_FLOOR",
+    "DAILY_CAP_START",
+    "DAILY_CAP_POINTS",
+]
+
+# Seeded ordinary/minor increases (the event-scored affinity path) use a
+# smooth high-band curve instead of the hard 65/71/73 walls that conservative
+# rounding of the legacy smoothstep factor produced.  Below HIGH_BAND_START the
+# full step applies; above it the expected gain halves every
+# HIGH_BAND_HALF_LIFE points, never dropping under HIGH_BAND_FLOOR.
+HIGH_BAND_START = 65
+HIGH_BAND_HALF_LIFE = 10.0
+HIGH_BAND_FLOOR = 0.15
+# Host-side daily limit for ordinary increases at or above this score.
+DAILY_CAP_START = 70
+DAILY_CAP_POINTS = 1
 
 
 NORM_GUIDANCE = (
@@ -93,6 +115,28 @@ def _round_conservative(value: float) -> int:
     return max(0, math.ceil(value - 0.5))
 
 
+def high_band_factor(previous: int) -> float:
+    """Expected share of an ordinary increase kept at ``previous``."""
+    if previous < HIGH_BAND_START:
+        return 1.0
+    return max(HIGH_BAND_FLOOR,
+               0.5 ** ((previous - HIGH_BAND_START) / HIGH_BAND_HALF_LIFE))
+
+
+def _seed_unit(seed: str) -> float:
+    """Stable value in [0, 1) for one event; replays and revisions agree."""
+    digest = hashlib.sha256(seed.encode("utf-8")).digest()
+    return int.from_bytes(digest[:8], "big") / float(1 << 64)
+
+
+def _round_seeded(value: float, seed: str) -> int:
+    """Round so the long-run mean equals ``value``, deterministically per seed."""
+    if value <= 0:
+        return 0
+    whole = math.floor(value)
+    return int(whole + (1 if _seed_unit(seed) < value - whole else 0))
+
+
 def _result(
     previous: int | None,
     proposed: int | None,
@@ -118,8 +162,16 @@ def adjust_affinity(
     confidence: float | None = None,
     reason: str = "",
     evidence_count: int = 0,
+    *,
+    seed: str | None = None,
 ) -> dict[str, Any]:
     """Return a JSON-safe affinity decision without storing anything.
+
+    ``seed`` (a stable per-event string) opts an ordinary/minor *increase*
+    into the high-band curve: the expected gain is ``step * high_band_factor``
+    and the fractional part is rounded by the seed, so high scores rise more
+    slowly but never hit a hard wall.  Without a seed, and for decreases and
+    major judgments, the legacy curve below applies unchanged.
 
     ``previous`` and ``proposed`` are None or integers in 0..100.  For a first
     score, an ordinary (or minor) judgment is bounded to 35..65 around neutral
@@ -140,6 +192,8 @@ def adjust_affinity(
     conf = _confidence(confidence)
     evidence = _evidence_count(evidence_count)
     why = _text_reason(reason)
+    if seed is not None and (not isinstance(seed, str) or not seed):
+        raise ValueError("seed must be None or a non-empty string")
 
     effective = requested_impact
     prefix = ""
@@ -202,6 +256,26 @@ def adjust_affinity(
     direction = 1 if prop > prev else -1
     cap = _IMPACT_CAPS[effective]
     base = min(abs(prop - prev), cap)
+
+    if seed is not None and direction > 0 and effective != "major":
+        factor = high_band_factor(prev)
+        expected = base * factor
+        magnitude = _round_seeded(expected, seed)
+        applied = min(int(_clamp(prev + magnitude, 0.0, 100.0)), prop)
+        delta = applied - prev
+        if delta:
+            detail = (
+                f"{effective.capitalize()} increase is capped at {cap}; high-band "
+                f"factor {factor:.3f} gives expected {expected:.2f}, rounded by "
+                f"event seed to {delta:+d}."
+            )
+        else:
+            detail = (
+                f"{effective.capitalize()} increase at score {prev} has expected "
+                f"gain {expected:.2f} (high-band factor {factor:.3f}); this event "
+                "rounded to 0, later events can still raise it."
+            )
+        return _result(prev, prop, applied, delta, effective, prefix + detail)
 
     if effective == "major":
         if direction < 0:

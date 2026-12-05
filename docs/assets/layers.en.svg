@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 526" width="900" height="526" role="img" aria-label="Seven-layer package layout: hakimi goes from L0 foundation to L6 entry and ops; imports only point to lower layers">
+<title>Seven-layer package layout: hakimi goes from L0 foundation to L6 entry and ops; imports only point to lower layers</title>
+<defs><marker id="head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#94a3b8"/></marker></defs>
+<rect x="1" y="1" width="898" height="524" rx="18" fill="#ffffff" stroke="#e5e7eb" stroke-width="1.5"/>
+<rect x="30" y="22" width="770" height="58" rx="10" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
+<text x="48.0" y="58.0" font-family="'PingFang SC','Microsoft YaHei','Noto Sans CJK SC','Noto Sans SC','Source Han Sans SC',-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" fill="#334155" font-weight="bold" text-anchor="start">L6</text>
+<text x="88.0" y="57.0" font-family="'PingFang SC','Microsoft YaHei','Noto Sans CJK SC','Noto Sans SC','Source Han Sans SC',-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1f2937" font-weight="bold" text-anchor="start">Entry &amp; ops</text>
+<rect x="212" y="29" width="38.3" height="22" rx="11" fill="#ffffff" stroke="#cbd5e1"/>
+<text x="220.0" y="44.5" font-family="ui-monospace,'SFMono-Regular','Cascadia Mono',Consolas,'Liberation Mono',monospace" font-size="12" fill="#334155" font-weight="normal" text-anchor="start">ops</text>
+<rect x="256.32" y="29" width="68.1" height="22" rx="11" fill="#ffffff" stroke="#cbd5e1"/>
+<text x="264.3" y="44.5" font-family="ui-monospace,'SFMono-Regular','Cascadia Mono',Consolas,'Liberation Mono',monospace" font-size="12" fill="#334155" font-weight="normal" text-anchor="start">console</text>
+<rect x="330.4" y="29" width="53.2" height="22" rx="11" fill="#ffffff" stroke="#cbd5e1"/>
+<text x="338.4" y="44.5" font-family="ui-monospace,'SFMono-Regular','Cascadia Mono',Consolas,'Liberation Mono',monospace" font-size="12" fill="#334155" font-weight="normal" text-anchor="start">setup</text>
+<rect x="389.59999999999997" y="29" width="60.6" height="22" rx="11" fill="#ffffff" stroke="#cbd5e1"/>
+<text x="397.6" y="44.5" font-family="ui-monospace,'SFMono-Regular','Cascadia Mono',Consolas,'Liberation Mono',monospace" font-size="12" fill="#334155" font-weight="normal" text-anchor="start">config</text>
+<rect x="456.23999999999995" y="29" width="68.1" height="22" rx="11" fill="#ffffff" stroke="#cbd5e1"/>
+<text x="464.2" y="44.5" font-family="ui-monospace,'SFMono-Regular','Cascadia Mono',Consolas,'Liberation Mono',monospace" font-size="12" fill="#334155" font-weight="normal" text-anchor="start">modules</text>
+<text x="212.0" y="70.0" font-family="'PingFang SC','Microsoft YaHei','Noto Sans CJK SC','Noto Sans SC','Source Han Sans SC',-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#4b5563" font-weight="normal" text-anchor="start">systemd entry points, watchdog, console, CLI</text>
+<rect x="30" y="88" width="770" height="58" rx="10" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.5"/>
+<text x="48.0" y="124.0" font-family="'PingFang SC','Microsoft YaHei','Noto Sans CJK SC','Noto Sans SC','Source Han Sans SC',-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" fill="#1d4ed8" font-weight="bold" text-anchor="start">L5</text>
+<text x="88.0" y="123.0" font-family="'PingFang SC','Microsoft YaHei','Noto Sans CJK SC','Noto Sans SC','Source Han Sans SC',-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1f2937" font-weight="bold" text-anchor="start">Orchestration</text>
+<rect x="212" y="95" width="60.6" height="22" rx="11" fill="#ffffff" stroke="#93c5fd"/>
+<text x="220.0" y="110.5" font-family="ui-monospace,'SFMono-Regular','Cascadia Mono',Consolas,'Liberation Mono',monospace" font-size="12" fill="#1d4ed8" font-weight="normal" text-anchor="start">bridge</text>
+<rect x="278.64" y="95" width="83.0" height="22" rx="11" fill="#ffffff" stroke="#93c5fd"/>
+<text x="286.6" y="110.5" font-family="ui-monospace,'SFMono-Regular','Cascadia Mono',Consolas,'Liberation Mono',monospace" font-size="12" fill="#1d4ed8" font-weight="normal" text-anchor="start">transport</text>
+<rect x="367.59999999999997" y="95" width="75.5" height="22" rx="11" fill="#ffffff" stroke="#93c5fd"/>
+<text x="375.6" y="110.5" font-family="ui-monospace,'SFMono-Regular','Cascadia Mono',Consolas,'Liberation Mono',monospace" font-size="12" fill="#1d4ed8" font-weight="normal" text-anchor="start">curation</text>
+<rect x="449.11999999999995" y="95" width="75.5" height="22" rx="11" fill="#ffffff" stroke="#93c5fd"/>
+<text x="457.1" y="110.5" font-family="ui-monospace,'SFMono-Regular','Cascadia Mono',Consolas,'Liberation Mono',monospace" font-size="12" fill="#1d4ed8" font-weight="normal" text-anchor="start">features</text>
+<text x="212.0" y="136.0" font-family="'PingFang SC','Microsoft YaHei','Noto Sans CJK SC','Noto Sans SC','Source Han Sans SC',-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#4b5563" font-weight="normal" text-anchor="start">Turns, QQ transport, curation, diary &amp; report</text>
+<rect x="30" y="154" width="770" height="58" rx="10" fill="#f5f3ff" stroke="#c4b5fd" stroke-width="1.5"/>
+<text x="48.0" y="190.0" font-family="'PingFang SC','Microsoft YaHei','Noto Sans CJK SC','Noto Sans SC','Source Han Sans SC',-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" fill="#6d28d9" font-weight="bold" text-anchor="start">L4</text>
+<text x="88.0" y="189.0" font-family="'PingFang SC','Microsoft YaHei','Noto Sans CJK SC','Noto Sans SC','Source Han Sans SC',-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1f2937" font-weight="bold" text-anchor="start">Models &amp; web</text>
+<rect x="212" y="161" width="60.6" height="22" rx="11" fill="#ffffff" stroke="#c4b5fd"/>
+<text x="220.0" y="176.5" font-family="ui-monospace,'SFMono-Regular','Cascadia Mono',Consolas,'Liberation Mono',monospace" font-size="12" fill="#6d28d9" font-weight="normal" text-anchor="start">models</text>
+<rect x="278.64" y="161" width="38.3" height="22" rx="11" fill="#ffffff" stroke="#c4b5fd"/>
+<text x="286.6" y="176.5" font-family="ui-monospace,'SFMono-Regular','Cascadia Mono',Consolas,'Liberation Mono',monospace" font-size="12" fill="#6d28d9" font-weight="normal" text-anchor="start">web</text>
+<text x="212.0" y="202.0" font-family="'PingFang SC','Microsoft YaHei','Noto Sans CJK SC','Noto Sans SC','Source Han Sans SC',-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#4b5563" font-weight="normal" text-anchor="start">Model routing and backups, web search with sources</text>
+<rect x="30" y="220" width="770" height="58" rx="10" fill="#fdf2f8" stroke="#f9a8d4" stroke-width="1.5"/>
+<text x="48.0" y="256.0" font-family="'PingFang SC','Microsoft YaHei','Noto Sans CJK SC','Noto Sans SC','Source Han Sans SC',-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" fill="#be185d" font-weight="bold" text-anchor="start">L3</text>
+<text x="88.0" y="255.0" font-family="'PingFang SC','Microsoft YaHei','Noto Sans CJK SC','Noto Sans SC','Source Han Sans SC',-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1f2937" font-weight="bold" text-anchor="start">Prompting</text>
+<rect x="212" y="227" width="60.6" height="22" rx="11" fill="#ffffff" stroke="#f9a8d4"/>
+<text x="220.0" y="242.5" font-family="ui-monospace,'SFMono-Regular','Cascadia Mono',Consolas,'Liberation Mono',monospace" font-size="12" fill="#be185d" font-weight="normal" text-anchor="start">prompt</text>
+<text x="212.0" y="268.0" font-family="'PingFang SC','Microsoft YaHei','Noto Sans CJK SC','Noto Sans SC','Source Han Sans SC',-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#4b5563" font-weight="normal" text-anchor="start">Assembles memory, relations and tools into a prompt</text>
+<rect x="30" y="286" width="770" height="58" rx="10" fill="#fffbeb" stroke="#fcd34d" stroke-width="1.5"/>
+<text x="48.0" y="322.0" font-family="'PingFang SC','Microsoft YaHei','Noto Sans CJK SC','Noto Sans SC','Source Han Sans SC',-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" fill="#b45309" font-weight="bold" text-anchor="start">L2</text>
+<text x="88.0" y="321.0" font-family="'PingFang SC','Microsoft YaHei','Noto Sans CJK SC','Noto Sans SC','Source Han Sans SC',-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1f2937" font-weight="bold" text-anchor="start">Capabilities</text>
+<rect x="212" y="293" width="53.2" height="22" rx="11" fill="#ffffff" stroke="#fcd34d"/>
+<text x="220.0" y="308.5" font-family="ui-monospace,'SFMono-Regular','Cascadia Mono',Consolas,'Liberation Mono',monospace" font-size="12" fill="#b45309" font-weight="normal" text-anchor="start">tools</text>
+<rect x="271.2" y="293" width="53.2" height="22" rx="11" fill="#ffffff" stroke="#fcd34d"/>
+<text x="279.2" y="308.5" font-family="ui-monospace,'SFMono-Regular','Cascadia Mono',Consolas,'Liberation Mono',monospace" font-size="12" fill="#b45309" font-weight="normal" text-anchor="start">voice</text>
+<text x="212.0" y="334.0" font-family="'PingFang SC','Microsoft YaHei','Noto Sans CJK SC','Noto Sans SC','Source Han Sans SC',-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#4b5563" font-weight="normal" text-anchor="start">Drawing, math, stickers, Bilibili parsing, voice</text>
+<rect x="30" y="352" width="770" height="58" rx="10" fill="#ecfdf5" stroke="#6ee7b7" stroke-width="1.5"/>
+<text x="48.0" y="388.0" font-family="'PingFang SC','Microsoft YaHei','Noto Sans CJK SC','Noto Sans SC','Source Han Sans SC',-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" fill="#047857" font-weight="bold" text-anchor="start">L1</text>
+<text x="88.0" y="387.0" font-family="'PingFang SC','Microsoft YaHei','Noto Sans CJK SC','Noto Sans SC','Source Han Sans SC',-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1f2937" font-weight="bold" text-anchor="start">Data</text>
+<rect x="212" y="359" width="45.8" height="22" rx="11" fill="#ffffff" stroke="#6ee7b7"/>
+<text x="220.0" y="374.5" font-family="ui-monospace,'SFMono-Regular','Cascadia Mono',Consolas,'Liberation Mono',monospace" font-size="12" fill="#047857" font-weight="normal" text-anchor="start">chat</text>
+<rect x="263.76" y="359" width="60.6" height="22" rx="11" fill="#ffffff" stroke="#6ee7b7"/>
+<text x="271.8" y="374.5" font-family="ui-monospace,'SFMono-Regular','Cascadia Mono',Consolas,'Liberation Mono',monospace" font-size="12" fill="#047857" font-weight="normal" text-anchor="start">memory</text>
+<rect x="330.4" y="359" width="60.6" height="22" rx="11" fill="#ffffff" stroke="#6ee7b7"/>
+<text x="338.4" y="374.5" font-family="ui-monospace,'SFMono-Regular','Cascadia Mono',Consolas,'Liberation Mono',monospace" font-size="12" fill="#047857" font-weight="normal" text-anchor="start">social</text>
+<rect x="397.03999999999996" y="359" width="68.1" height="22" rx="11" fill="#ffffff" stroke="#6ee7b7"/>
+<text x="405.0" y="374.5" font-family="ui-monospace,'SFMono-Regular','Cascadia Mono',Consolas,'Liberation Mono',monospace" font-size="12" fill="#047857" font-weight="normal" text-anchor="start">gateway</text>
+<text x="212.0" y="400.0" font-family="'PingFang SC','Microsoft YaHei','Noto Sans CJK SC','Noto Sans SC','Source Han Sans SC',-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#4b5563" font-weight="normal" text-anchor="start">Message primitives, memory, social graph, ledger</text>
+<rect x="30" y="418" width="770" height="58" rx="10" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
+<text x="48.0" y="454.0" font-family="'PingFang SC','Microsoft YaHei','Noto Sans CJK SC','Noto Sans SC','Source Han Sans SC',-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" fill="#334155" font-weight="bold" text-anchor="start">L0</text>
+<text x="88.0" y="453.0" font-family="'PingFang SC','Microsoft YaHei','Noto Sans CJK SC','Noto Sans SC','Source Han Sans SC',-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1f2937" font-weight="bold" text-anchor="start">Foundation</text>
+<rect x="212" y="425" width="45.8" height="22" rx="11" fill="#ffffff" stroke="#cbd5e1"/>
+<text x="220.0" y="440.5" font-family="ui-monospace,'SFMono-Regular','Cascadia Mono',Consolas,'Liberation Mono',monospace" font-size="12" fill="#334155" font-weight="normal" text-anchor="start">core</text>
+<rect x="263.76" y="425" width="68.1" height="22" rx="11" fill="#ffffff" stroke="#cbd5e1"/>
+<text x="271.8" y="440.5" font-family="ui-monospace,'SFMono-Regular','Cascadia Mono',Consolas,'Liberation Mono',monospace" font-size="12" fill="#334155" font-weight="normal" text-anchor="start">persona</text>
+<rect x="337.84" y="425" width="75.5" height="22" rx="11" fill="#ffffff" stroke="#cbd5e1"/>
+<text x="345.8" y="440.5" font-family="ui-monospace,'SFMono-Regular','Cascadia Mono',Consolas,'Liberation Mono',monospace" font-size="12" fill="#334155" font-weight="normal" text-anchor="start">defaults</text>
+<rect x="419.35999999999996" y="425" width="53.2" height="22" rx="11" fill="#ffffff" stroke="#cbd5e1"/>
+<text x="427.4" y="440.5" font-family="ui-monospace,'SFMono-Regular','Cascadia Mono',Consolas,'Liberation Mono',monospace" font-size="12" fill="#334155" font-weight="normal" text-anchor="start">paths</text>
+<text x="212.0" y="466.0" font-family="'PingFang SC','Microsoft YaHei','Noto Sans CJK SC','Noto Sans SC','Source Han Sans SC',-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#4b5563" font-weight="normal" text-anchor="start">Paths, JSON I/O, time, secrets, persona text</text>
+<polyline points="830.0,26.0 830.0,472.0" fill="none" stroke="#94a3b8" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#head)"/>
+<text x="856" y="249.0" font-family="'PingFang SC','Microsoft YaHei','Noto Sans CJK SC','Noto Sans SC','Source Han Sans SC',-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="12.5" fill="#4b5563" text-anchor="middle" transform="rotate(90 856 249.0)">imports go down · hakimi arch --check</text>
+<text x="30.0" y="508.0" font-family="'PingFang SC','Microsoft YaHei','Noto Sans CJK SC','Noto Sans SC','Source Han Sans SC',-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="12.5" fill="#6b7280" font-weight="normal" text-anchor="start">Separate parts of the same repository: bili_companion/ (video bot) · desktop_pet/ (desktop pet)</text>
+</svg>

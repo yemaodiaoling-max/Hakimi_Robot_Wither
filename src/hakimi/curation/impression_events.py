@@ -34,6 +34,30 @@ def _recent_negative_count(db, scope, target, event_id, now, window_seconds=7 * 
     ).fetchone()
     return int(row[0]) if row else 0
 
+def _affinity_gained_today(db, scope, target, event_id, now) -> int:
+    """Positive affinity already settled today (America/New_York, like the daily log)."""
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+    zone = ZoneInfo('America/New_York')
+    day = datetime.fromtimestamp(now, zone).date()
+    start = datetime(day.year, day.month, day.day, tzinfo=zone)
+    end = datetime.combine(day + timedelta(days=1), datetime.min.time(), zone)
+    row = db.execute(
+        "SELECT COALESCE(SUM(affinity_delta),0) FROM impression_effects "
+        "WHERE scope=? AND target=? AND affinity_delta > 0 AND event_id != ? "
+        "AND updated >= ? AND updated < ?",
+        (scope, str(target), int(event_id), start.timestamp(), end.timestamp()),
+    ).fetchone()
+    return int(row[0]) if row else 0
+
+def _daily_capped_affinity(db, scope, target, event_id, now, start, change, impact):
+    """Limit ordinary affinity increases at high scores to the daily allowance."""
+    from hakimi.social.affinity_curve import DAILY_CAP_START, DAILY_CAP_POINTS
+    if change <= 0 or impact == 'major' or start < DAILY_CAP_START:
+        return change, False
+    room = max(0, DAILY_CAP_POINTS - _affinity_gained_today(db, scope, target, event_id, now))
+    return (change, False) if change <= room else (room, True)
+
 def _own(row):return (row['provider'],row['provenance']) in LIVE and row['subject_id']=='hakimi' and not row['seed_id']
 
 def discover(db,now):
@@ -300,11 +324,14 @@ def apply(db,job,packet,item,now, *, direction=None, allow_revision=False):
     if not changing and not note and not ((allow_revision or unverified_cleared) and old):
         return finished('no_change')
     desired = item['host_changes']
-    scores={};deltas=[]
+    scores={};deltas=[];daily_capped=False
     has_log_table = bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='relationship_change_log'").fetchone())
     for field,anchor,change,oldfield in zip(('affinity','closeness'),(50,0),desired,('affinity_delta','closeness_delta')):
         before=current[field];start=max(0,min(100,(before if before is not None else anchor)-(old[oldfield] if old else 0)))
         change = score_change(field, start, item)
+        if field == 'affinity':
+            change, daily_capped = _daily_capped_affinity(
+                db, scope, target, event, now, start, change, item.get('host_impact'))
         value=max(0,min(100,start+change))
         prior_before = before
         if old and allow_revision and has_log_table:
@@ -330,6 +357,8 @@ def apply(db,job,packet,item,now, *, direction=None, allow_revision=False):
             'previous':current['affinity'],'applied':scores['affinity'],
             'delta':(scores['affinity'] if scores['affinity'] is not None else 50)-(current['affinity'] if current['affinity'] is not None else 50),
             'reason':item['reason']}
+    if daily_capped:
+        policy['affinity_daily_cap']='70分以上普通加分每天最多+1，今天已达上限，本次不再加分。'
     for key in ('review_model', 'review_reasoning_effort'):
         if key in job:policy[key]=job[key]
     sql="session LIKE 'group:%'" if scope=='groups' else 'session=?'
@@ -351,7 +380,7 @@ def apply(db,job,packet,item,now, *, direction=None, allow_revision=False):
                    (scores['affinity'],scores['closeness'],confidence,json.dumps(policy,ensure_ascii=False),json.dumps(ids),json.dumps(stamps),json.dumps(dates),r['id']))
     db.execute("UPDATE impression_jobs SET status='done',event_id=?,verdict=?,reason=? WHERE original_id=?",
                (event,item['valence'],item['reason'],job['original_id']))
-    return reviewed('revised' if old else 'applied' if any(deltas) else 'no_change', 'score_curve_no_movement' if changing and not any(deltas) else '')
+    return reviewed('revised' if old else 'applied' if any(deltas) else 'no_change', ('affinity_daily_cap' if daily_capped else 'score_curve_no_movement') if changing and not any(deltas) else '')
 
 
 def _pending_recovery(db, now):

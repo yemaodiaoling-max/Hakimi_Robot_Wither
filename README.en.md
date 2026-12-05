@@ -5,10 +5,11 @@
 A cat-like AI companion that lives in your QQ groups, on Bilibili, and on your Windows desktop. All three embodiments share **one memory core**: conversations in QQ groups, videos watched on Bilibili, and hours spent on your desktop become memories of the same Hakimi, surfacing naturally whenever a matching topic comes up.
 
 - ⚡ **Runs out of the box with one API key—or splits roles across many**: enter **one single API key** (Google Gemini, Gemini-compatible, or any OpenAI-compatible endpoint) for the full core experience; hot-backup routes, fallback responders, post-reply reviews, heuristic/LLM judges, search pre-routing, and ops supervision are all disabled by default or reuse the main gateway, and can each be pointed at independent APIs or CLIs.
-- 🐱 **A timing-aware group companion**: replies immediately to @-mentions and DMs while briefly merging rapid follow-ups (optional C++17 native classifier); unpacks nested forwarded messages and auto-quotes across intervening chat; reads context before joining group banter, sparks topics when quiet, and yields when busy.
+- 🐱 **A timing-aware group companion**: replies immediately to @-mentions and DMs, answering a burst of follow-ups from one person once (optional C++17 native classifier); unpacks nested forwarded messages and auto-quotes across intervening chat; reads context before joining group banter, sparks topics when quiet, and yields when busy.
 - 🧠 **Layered memory core & tiered forgetting**: verbatim storage + SQLite FTS5 + optional exact local dense retrieval (`bge-small-zh-v1.5`), strict per-group isolation, per-person notebooks & social graph, async post-reply curation, nightly illustrated private diary, and tiered physical pruning for aging Bilibili episodes.
-- 📺 **Watches Bilibili autonomously & bridges into QQ/pet**: picks recommended videos by interest and monitors a priority live room; exports SHA-256-verified autobiography snapshots recalled only when QQ topics genuinely match (**zero extra tokens on unrelated QQ chat**), plus live presence status synced to desktop pet and gated QQ queries.
+- 📺 **Watches Bilibili autonomously & bridges into QQ/pet**: picks recommended videos by interest and monitors a priority live room; shows the model frames at their real timestamps alongside the original audio and a local transcript; exports SHA-256-verified autobiography snapshots recalled only when QQ topics genuinely match (**zero extra tokens on unrelated QQ chat**), plus live presence status synced to desktop pet and gated QQ queries.
 - 🖥️ **Desktop pet**: sits on your Windows desktop, comments on your screen (Antigravity mode supports 5s 5-frame screen peeks with dual-source WASAPI system/mic audio capture), chats by voice, operates your PC after explicit confirmation, reads live Bilibili status, and supports fixed-file shift handoffs for low-cost long-running sessions.
+- 📰 **A daily Hakimi report** (optional): every morning it compiles public tech and AI news into A4 pages and sends them as images when someone in QQ asks.
 - 🔐 **Your keys stay on your server**: every primary model request goes through a local HTTPS gateway with one cost ledger and an optional monthly spending cap; auxiliary API keys and Bilibili cookies are stored separately and encrypted.
 
 > The bot speaks Chinese and its default persona is written in Chinese; the persona files are plain text you can rewrite in any language.
@@ -27,49 +28,44 @@ One required **memory core** plus three optional modules, in any combination: in
 | Module | What it does | Runs on |
 |---|---|---|
 | **Memory core** `core` (required) | Long-term memory (SQLite + FTS5, optional `bge-small-zh-v1.5` semantic search), social graph & affinity, async curation & diary, info/setup console, local HTTPS model gateway | Linux server (also runs on Windows) |
-| **QQ bot** `qq` | Official QQ bot channel (plus OneBot adapter): group/private chat, follow-up merging, nested forward unpacking, cold-group topics, traceable web search (`[W1]`), stickers, formula rendering, image/video understanding, optional AI drawing & local CPU voice, nightly diary | Same as above |
-| **Video bot** `video` | `bili_companion`: browses Bilibili recommendations by interest, watches a priority live room, optional danmaku & comments; writes SHA-256-verified autobiography & live presence snapshots into shared memory | Linux server (needs `ffmpeg`) |
+| **QQ bot** `qq` | Official QQ bot channel (plus OneBot adapter): group/private chat, follow-up merging, nested forward unpacking, cold-group topics, traceable web search (`[W1]`), stickers, formula rendering, image/GIF/video understanding, optional AI drawing & local CPU voice, nightly diary, optional daily report | Same as above |
+| **Video bot** `video` | `bili_companion`: browses Bilibili recommendations by interest, watches a priority live room, optional danmaku & comments; watches frames aligned with the original audio; writes SHA-256-verified autobiography & live presence snapshots into shared memory | Linux server (needs `ffmpeg` and a C++ compiler) |
 | **Desktop pet** `pet` | Windows desktop pet: screen commentary, voice chat, confirmation-gated PC actions, live Bilibili status readout, and fixed-file shift handoff synced back into memory | Windows PC |
 
 ## Architecture
 
-### System topology & unified memory bridge
+### System overview
 
-```
-                        ┌─────────────────── memory core ───────────────────┐
-                        │  memory.sqlite3 (FTS5 + opt. bge-small-zh dense)  │
-  QQ bot (qq) ────────▶ │  social graph · async curation · private diary    │ ◀─── desktop pet (pet, Windows local/SSH)
-  (Official / OneBot)   │  info & setup console (:18768, loopback + token)  │      screen · voice · presence · fixed handoff
-                        │  local HTTPS gateway (:18765, ledger) ─▶ Upstream │
-                        └───────────────────▲─────────────────────────┬─────┘
-                                            │ hakimi-memory-bridge    │ optional extensions (aux_config.json /
-                                            │ 30m verified digest sync│                      antigravity_tasks.json)
-                                  video bot (video, bili_companion)   └─▶ independent HTTP APIs · CLI agents
-                                  ├─ to core: autobiography (topic-gated recall + tiered pruning) + presence
-                                  └─ from core: privacy-sanitized QQ/pet interest cues (no self:bilibili loop)
-```
+![System overview: the QQ bot, video bot and desktop pet share one memory core; every model request leaves through the local gateway](docs/assets/overview.en.svg)
 
+- **One memory core, three embodiments**: the QQ bot reads and writes the core memory store directly; the desktop pet files its conversations and screen experiences under the owner's private session; the video bot keeps its own watch database, and `hakimi-memory-bridge` exchanges verified, privacy-sanitized digests with the core every 30 minutes in both directions (its own Bilibili autobiography never loops back as an interest cue).
+- **One exit for model calls**: every module's model requests go through the local gateway at `https://127.0.0.1:18765`, with one ledger and one spending cap; the upstream key lives only in the gateway folder and no module process can read it. When needed, `aux_config.json` / `antigravity_tasks.json` can point review, hot-backup, fallback and similar duties at independent HTTP APIs or CLI agents.
 - **One codebase, config-only differentiation**: a minimal single-API install runs the exact same repository code as a multi-provider, multi-agent production deployment; extra responders and supervisors are enabled strictly by files in your **instance folder** (default `~/hakimi-data`, `HAKIMI_ROOT`; QQ runtime files live in `<root>/official_test_runtime/`).
-- **Autobiography bridge & strict QQ token/disk budgets**:
-  - `bili_companion` exports SHA-256-verified watch/live autobiography snapshots (synced into `session='self:bilibili'`, recalled in QQ only when topics genuinely match—adding zero tokens to ordinary unrelated QQ chat) and lightweight live `presence.json` (gated to owner/status questions on QQ, automatically included on desktop pet).
-  - Tiered forgetting & physical disk cleanup: watched video/live episodes expire by depth/engagement (45–60 days high-interest, 14 days normal, 5 days low-interest, 240 active items cap by default), physically purging expired rows along with FTS rows, dense embeddings, and orphaned graph edges while `bili_companion` trims old evidence and acked outbox rows daily.
-- **One upstream API is enough**: all core calls pass through the local gateway at `https://127.0.0.1:18765` (tracked in `gateway_ledger.sqlite3`), supporting Google Gemini, Gemini-compatible endpoints, or any OpenAI Chat Completions compatible API (DeepSeek, OpenRouter, local servers, etc.).
+- **One upstream API is enough**: the gateway supports Google Gemini, Gemini-compatible endpoints, or any OpenAI Chat Completions compatible API (DeepSeek, OpenRouter, local servers, etc.), and records every call in `gateway_ledger.sqlite3`.
 
-### Seven-layer package architecture
+### How one QQ message is handled
 
-The core Python package `hakimi` (`src/hakimi/`) is organized into **seven unidirectional layers** where lower layers cannot import higher layers—enforced statically via `hakimi arch --check` and `tests/test_architecture.py`:
+![How one QQ message is handled: receive, decide whether to reply, build the prompt, run the model turn, commit the reply, then curate memory asynchronously](docs/assets/qq-turn.en.svg)
 
-| Layer | Packages / Modules | Responsibility |
-|---|---|---|
-| **L6 Entry & Ops** `entry` | `ops`, `console`, `setup`, `config`, `modules`, `__main__`, `architecture`, `tools.qq_cli` | systemd unit runners, watchdog & minimal repair, info console, `/setup.html`, CLI entry, import-direction checker |
-| **L5 Orchestration** `orchestration` | `bridge`, `transport`, `curation`, `features` | Turn scheduling & follow-up merging (optional C++17 `bridge/followup.cpp`), official QQ & OneBot transports, async memory/member curation, diary / QZone / help queue |
-| **L4 Models & Web** `models` | `models`, `web` | Model routing & budgets, primary/backup/fallback/Antigravity sessions; public web search & page fetch, metered native Google grounding, optional DSH search & `[W1]` citation archive |
-| **L3 Prompting** `prompting` | `prompt` | Context compaction & token budgets, per-group tone profiles, tool catalog & selection, gated Bilibili experience & presence injection |
-| **L2 Capabilities** `capabilities` | `tools`, `voice` | Multi-model AI drawing, Markdown/TeX math rendering, stickers, Bilibili & QQ mini-app frame sampling, feeding, optional local CPU ASR & TTS/humming |
-| **L1 Primitives & Data** `data` | `chat`, `memory`, `social`, `gateway` | Shared QQ primitives (bubbles, mentions, quotes, media/file permissions, quotas, send logs), `MemoryStore` & autobiography sync/pruning, social graph & cross-group identities, gateway ledger |
-| **L0 Foundation** `foundation` | `core`, `persona`, `defaults`, `paths`, `_legacy` | `root`/`runtime`/`base` paths, JSON I/O, time helpers, Fernet secrets, persona text, backward-compatible legacy module aliases |
+- **Decide first**: @-mentions and DMs are handled right away; follow-ups the same person adds within a short window are merged (optionally sped up by the C++17 extension `bridge/followup.cpp`): merged before dispatch, held after it, and anything already answered is not answered again. Other messages build up context and are scored before the bot decides to join in.
+- **A stable prompt prefix**: fixed content such as the persona and tool declarations comes first and the changing chat history last, so the upstream prompt cache can hit; memory is recalled only when the topic calls for it.
+- **The model turn can use tools**: web search (with `[W1]` source snapshots), memory lookup, formula rendering, stickers, drawing and more; when the main model fails, the turn passes to the hot-backup and fallback routes (off by default).
+- **One more check before sending**: if someone spoke in between, the reply quotes its target; one person can trigger at most 7 replies per rolling 30 minutes. After the reply window, `curation` updates event cards and impressions in the background and writes them back to memory.
 
-The video companion lives alongside it in `bili_companion/`, and the Windows desktop pet lives in `desktop_pet/` (with root entry compatibility shim `desktop_pet_agent.py`).
+### Video bot
+
+![Video bot pipeline: pick content, slice and align, observe, act; finished watches become an autobiography that the memory bridge brings into shared memory](docs/assets/video.en.svg)
+
+- Videos and live streams are processed in chunks: FFmpeg samples 2 frames per second, and a bundled C++ helper aligns each frame's real timestamp with the neighbouring original audio and a local speech transcript before the model sees them; static, silent chunks are skipped without a model call.
+- Watching has its own daily/monthly budget; danmaku only goes to the priority live room you choose and is rate-limited, and comments are off by default.
+- Finished watches become SHA-256-verified autobiography snapshots synced into `session='self:bilibili'`: they are recalled only when a chat topic genuinely matches, adding zero tokens to unrelated QQ chat. A lightweight live `presence.json` is added on QQ only for the owner or when someone asks what Hakimi is up to, and always on the desktop pet.
+- Autobiography entries expire by watch depth (45–60 days high-interest, 14 days normal, 5 days low-interest, 240 active items by default) and are physically purged together with their FTS rows, embeddings and orphaned graph edges; `bili_companion` trims old evidence and acknowledged queue rows daily. Each live session of a room is remembered separately.
+
+### Package layers
+
+![Seven-layer package layout: hakimi goes from L0 foundation to L6 entry and ops; imports only point to lower layers](docs/assets/layers.en.svg)
+
+The main package `hakimi` (`src/hakimi/`) has seven layers and a lower layer never imports a higher one; `hakimi arch --check` and `tests/test_architecture.py` enforce this statically, with the few exceptions listed one by one with their reasons. See [docs/architecture.md](docs/architecture.md) (Chinese) for where each behaviour lives. The video companion lives alongside it in `bili_companion/`, and the Windows desktop pet in `desktop_pet/` (with the root compatibility entry `desktop_pet_agent.py`).
 
 ## Single-API Default and Independent Auxiliaries
 
@@ -90,7 +86,7 @@ Every secondary model call and background supervisor is decoupled behind `<insta
 ## Features
 
 **Conversation & scheduling**
-- Replies immediately to @-mentions and private messages while briefly buffering and merging consecutive clarifications from the same sender (using optional C++17 native rules or pure Python); unpacks nested forwarded QQ records for context review.
+- Replies immediately to @-mentions and private messages while briefly buffering and merging consecutive clarifications from the same sender (using optional C++17 native rules or pure Python), merging before dispatch, holding after it and dropping re-told answers so one person's burst gets one reply; unpacks nested forwarded QQ records for context review.
 - Collects context and scores each turn before deciding to speak, yielding in busy groups; auto-quotes target messages when intervening replies arrive; opens topics on configurable cold-group windows.
 - Per-user rate limit: one person can trigger at most 7 replies per rolling 30 minutes across routes, stopping spam and bounding cost.
 
@@ -98,7 +94,8 @@ Every secondary model call and background supervisor is decoupled behind `<insta
 - Verbatim storage with SQLite FTS5 + optional exact local dense retrieval (`bge-small-zh-v1.5`), strictly isolated per group so private chats never leak into group replies.
 - Per-person notebooks, affinity and closeness scores (sources tracked separately), familiarity, and memory graph; `hakimi.curation` updates event cards and impressions asynchronously after reply windows and quietly reviews members every two hours.
 - Bilibili autobiography (`B站亲历`) recalled naturally on matching topics with tiered TTL expiry and physical pruning.
-- Illustrated private diary written nightly at 22:30 (New York time) with LaTeX layout, PDF export, and optional delivery to verified owner DMs.
+- Illustrated private diary written nightly at 22:30 (New York time), retried automatically the same night if it fails, with LaTeX layout, PDF export, and optional delivery to verified owner DMs.
+- Optional Hakimi daily report: at 08:00 New York time it gathers public tech and AI news (politics filtered out) into a 2–3 page A4 report; only when someone in QQ asks are the read/send tools added to the end of the context, and the pages go out as sharp images with a guard against sending twice.
 
 **Web retrieval & citations**
 - Public web search and bounded HTTPS page reads (including news/encyclopedia recovery and anime calendar), strictly obeying per-user network bans without bypassing CAPTCHAs or paywalls.
@@ -106,7 +103,7 @@ Every secondary model call and background supervisor is decoupled behind `<insta
 - Optional metered native Google Search Grounding, DeepSeek paid search, and `dsh_on_budget` fallback.
 
 **Media & voice**
-- Reads authorized images and watches Bilibili and QQ mini-program videos via on-demand frame sampling.
+- Reads authorized images; shows GIFs to the model as a time-ordered storyboard; watches Bilibili and QQ mini-program videos via on-demand frame sampling (linkless mini-app cards are looked up by their exact title); shrinks large images before uploading them to QQ and retries dropped uploads.
 - Renders Markdown/TeX formulas locally as images; picks context-appropriate stickers and collects member stickers.
 - Optional ordered multi-model AI drawing (off by default) with single quota reservation and daily/monthly caps configured in drawing settings.
 - Optional QQ voice (`hakimi.voice`, off by default): local CPU speech-to-text (kept session-private, never saved to long-term memory) and explicit-request TTS/short humming using user-authorized reference clips only; see [docs/voice.md](docs/voice.md).
@@ -119,7 +116,7 @@ The full feature list and toggles live in [docs/features.md](docs/features.md) (
 
 ## Quick start (Linux server)
 
-Requires Python 3.12+ and git; the video module also needs `ffmpeg`. Tested on Ubuntu and Debian. During installation, `setup.py` automatically compiles the optional C++17 follow-up classifier (`hakimi.bridge._followup_rules`) when a compiler is available and falls back seamlessly to pure Python otherwise.
+Requires Python 3.12+ and git; the video module also needs `ffmpeg` and a C++ compiler (`sudo apt install ffmpeg g++` on Debian/Ubuntu) to build the frame-and-audio alignment helper. Tested on Ubuntu and Debian. During installation, `setup.py` automatically compiles the optional C++17 follow-up classifier (`hakimi.bridge._followup_rules`) when a compiler is available and falls back seamlessly to pure Python otherwise.
 
 ```bash
 git clone https://github.com/yemaodiaoling-max/Hakimi_Robot_Wither.git hakimi && cd hakimi
@@ -151,6 +148,8 @@ Open the printed `http://127.0.0.1:18768/setup.html#token=...` in your browser a
 Tick “保存后重启相关服务” (restart affected services after saving) and save: the panel writes each module's configuration and starts its services. Check them with `systemctl --user status 'hakimi-*'`.
 
 > To keep the bot running after you log out of SSH: `sudo loginctl enable-linger $USER`.
+>
+> The daily report is off by default; turn it on with `systemctl --user enable --now hakimi-daily-report.timer`.
 
 ## Desktop pet (Windows)
 
@@ -239,7 +238,7 @@ cd bili_companion && PYTHONPATH=src python -m unittest discover -s tests
 The documents are written in Chinese.
 
 - [Modules](docs/modules.md): what each module installs, which services it starts and how they share memory
-- [Architecture](docs/architecture.md): seven-layer layout, import rules and code-vs-data separation
+- [Architecture](docs/architecture.md): seven-layer layout, import rules and code-vs-data separation; the README diagrams are generated by `docs/assets/diagrams.py`
 - [Model gateway](docs/gateway.md): model mapping, unit prices and monthly cap, proxy, compatible endpoints
 - [Configuration](docs/configuration.md) · [Features](docs/features.md) · [Web search routing](docs/search-routing.md)
 - [Memory & Bilibili bridge](docs/memory_operation.md) · [Diary](docs/diary_operation.md) · [Math rendering](docs/math_tool.md) · [Bilibili video observation](docs/bilibili_video_operation.md) · [Fallback model](docs/fallback_operation.md) · [Voice](docs/voice.md)

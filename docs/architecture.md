@@ -19,6 +19,8 @@
 
 ## 分层
 
+![七层代码结构：hakimi 包从 L0 基础到 L6 入口与运维，import 只能指向更低的层](assets/layers.zh.svg)
+
 包按层排列，下层不依赖上层。`hakimi arch` 打印当前分层和规模，`hakimi arch --check` 检查导入方向，`tests/test_architecture.py` 在测试中执行同样的检查。
 
 | 层 | 包 | 负责 |

@@ -370,9 +370,15 @@ def score_change(field, start, item, *, repeat_count=0):
         return applied - curr
     anchor = 50 if start is None else start
     proposed = max(0, min(100, anchor + change))
+    # Affinity increases use the seeded high-band curve; the seed is the
+    # source event, so replays, dedup previews and revisions agree.
+    # Closeness keeps the legacy curve.
+    event_id = item.get("event_id")
+    seed = (f"relationship-event:{event_id}"
+            if field == "affinity" and event_id not in (None, "") else None)
     decision = adjust_affinity(
         start, proposed, impact=impact, confidence=100,
         reason="Source-verified relationship event: " + event_type,
-        evidence_count=1,
+        evidence_count=1, seed=seed,
     )
     return int(decision["delta"])
