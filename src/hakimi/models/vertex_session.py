@@ -375,7 +375,7 @@ class VertexSession:
                     data = converted.getvalue()
                     mime = 'image/png'
             label = '图片#' + codes[name]
-            if requested is None and image_senders:
+            if getattr(self, '_turn_model', None) and requested is None and image_senders:
                 sender_info = None
                 for row_text, nick, mid in image_senders.values():
                     if name in row_text or codes[name] in row_text:
@@ -558,7 +558,8 @@ class VertexSession:
             from hakimi.prompt.tool_selection import DISPATCH, slim_layout, tail_note
             available_names = discoverable_names(claim['payload'], all_names, active_names) | {DISPATCH}
             declared, tail_names = slim_layout(claim['payload'], all_names, active_names,
-                                               routed=claim.get('_routed_tools', ()))
+                                               routed=claim.get('_routed_tools', ()),
+                                               lite=bool(self._turn_model))
             active_names = set(declared)
         else:
             # Tools lead the cached prefix: keep the session's recent tools declared.

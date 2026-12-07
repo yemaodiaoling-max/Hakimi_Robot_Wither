@@ -186,16 +186,19 @@ class PrefixTests(unittest.TestCase):
             {'message_id': 'm0', 'user_id': '11', 'nickname': '甲群友', 'text': '[群友发图#ab12]'},
             {'message_id': 'm1', 'user_id': '22', 'nickname': '乙群友', 'text': '@哈基米 早呀'},
         ]
-        ctx['reply_target'] = {'message_id': 'm1', 'user_id': '22', 'nickname': '乙群友', 'text': '@哈基米 早呀'}
+        ctx['reply_target'] = {'message_id': 'm1', 'user_id': '22'}
         normal = self.render(ctx)
         lite = self.render(ctx, selected_model='gemini-3.5-flash-lite')
         marker = '"reply_target":'
         self.assertEqual(normal[:normal.index(marker)], lite[:lite.index(marker)])
+        self.assertNotIn('发言人速览', normal)
+        self.assertNotIn('members.mention', normal)
         _, wire = lite.rsplit('\n', 1)
         payload = json.loads(wire)
         self.assertIn('late_turn_notes', payload)
         joined = '\n'.join(payload['late_turn_notes'])
         self.assertIn('当前回复目标', joined)
+        self.assertIn('members.mention', joined)
         self.assertIn('乙群友', joined)
         self.assertIn('甲群友', joined)
 

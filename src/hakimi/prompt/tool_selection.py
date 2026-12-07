@@ -85,8 +85,12 @@ def remember_tools(payload, added, base=None, *, now=None):
 # tools on ordinary turns, in a fixed order, so the declarations prefix is the same
 # for every turn and every request of a turn.  Everything else is offered after
 # the context (tail note) and called through tools.call.
-CORE = ('reply.send', 'reply.skip', 'members.mention', 'memory.read', 'memory.search',
-        'memory.social_append', 'memory.remember', 'web.search', 'web.read', 'tools.list', 'tools.call')
+CORE = ('reply.send', 'reply.skip', 'memory.read', 'memory.search', 'memory.social_append',
+        'memory.remember', 'web.search', 'web.read', 'tools.list', 'tools.call')
+# Lite turns declare members.mention directly so weak models never need nested tools.call
+# for @mentions, while Hydrogen keeps the lean 10-tool CORE prefix.
+LITE_CORE = ('reply.send', 'reply.skip', 'members.mention', 'memory.read', 'memory.search',
+             'memory.social_append', 'memory.remember', 'web.search', 'web.read', 'tools.list', 'tools.call')
 DISPATCH = 'tools.call'
 # Tools that keep a turn on Hydrogen instead of downgrading to lite when picked.
 LITE_PASSIVE_TOOLS = frozenset({'stickers.list', 'stickers.collect'})
@@ -96,8 +100,8 @@ MENTION_REQUEST = re.compile(
     r'|\bmembers\.mention\b', re.I
 )
 # Tools the decision model may offer for a turn.  Drawing and voice stay intent-only.
-# members.mention lives in CORE so both Hydrogen and lite can invoke it directly.
 ROUTE_HINTS = {
+    'members.mention': '在回复里@某位群友',
     'math.send': '长推导/公式排版成图发送',
     'calculator.evaluate': '精确计算',
     'context.read': '翻更早的聊天记录',
@@ -123,15 +127,16 @@ ROUTE_HINTS = {
 }
 
 
-def slim_layout(payload, names, selected, *, routed=()):
+def slim_layout(payload, names, selected, *, routed=(), lite=False):
     """(declared, offered) for the slim layout.
 
-    declared is CORE (fixed, never per turn).  offered is what this turn shows in
-    the tail note: the intent-selected optional/on-demand tools plus the decision
-    model's picks, limited to what the turn may discover.
+    declared is CORE on Hydrogen (10 fixed tools) or LITE_CORE on lite turns
+    (adds members.mention natively without inflating Hydrogen declarations).
+    offered is what this turn shows in the tail note.
     """
     names = set(names) | {DISPATCH}
-    declared = [name for name in CORE if name in names]
+    base_core = LITE_CORE if lite else CORE
+    declared = [name for name in base_core if name in names]
     allowed = discoverable_names(payload, set(names), set(selected))
     wanted = (set(selected) & (OPTIONAL | ON_DEMAND)) | (set(routed) & set(ROUTE_HINTS))
     offered = sorted((wanted & allowed) - set(declared))

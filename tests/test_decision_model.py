@@ -13,7 +13,7 @@ from hakimi.bridge.turn_coordinator import TurnCoordinator
 from hakimi.models import aux_config, decision_client, turn_decision
 from hakimi.models.decision_client import DecisionClient, DecisionUnavailable, next_quota_reset, noul
 from hakimi.models.vertex_session import VertexSession, declarations, dispatched
-from hakimi.prompt.tool_selection import CORE, DISPATCH, ON_DEMAND, OPTIONAL, ROUTE_HINTS, slim_layout, tail_note
+from hakimi.prompt.tool_selection import CORE, DISPATCH, LITE_CORE, ON_DEMAND, OPTIONAL, ROUTE_HINTS, slim_layout, tail_note
 from test_drawing_qq import message, turn
 
 CFG = {'enabled': True, 'model': 'decision-test', 'timeout_seconds': 5, 'paid_daily_request_limit': 2,
@@ -225,13 +225,13 @@ class TurnDecisionTests(unittest.TestCase):
 
     def test_gate_routing_and_memory_filter(self):
         client = Mock()
-        client.decide.return_value = self.answers(tools={'video.watch': .9, 'time.now': .8, 'context.read': .95,
+        client.decide.return_value = self.answers(tools={'video.watch': .9, 'time.now': .8, 'members.mention': .95,
                                                          'math.send': .85, 'files.send': .7})
         claim, context = {}, self.context()
         result = turn_decision.apply({'session_key': 'group:7', 'wake_mode': '上下文积累判断'},
                                      self.base, context, claim, client=client)
         self.assertIs(result['reply'], False)
-        self.assertEqual(result['tools'], ['context.read', 'math.send', 'video.watch'])  # Top three above .75.
+        self.assertEqual(result['tools'], ['math.send', 'members.mention', 'video.watch'])  # Top three above .75.
         self.assertEqual(len(context['scoped_memory_data']), 2)
         self.assertEqual(context['rolling_and_axial_memory']['vertical_threads']['topics_and_episodes'], [])
         purpose, text, questions = client.decide.call_args.args
@@ -341,17 +341,15 @@ class ReplyLaneTests(unittest.TestCase):
         client.decide.assert_not_called()
         self.assertEqual(claim['task_model_routing'], explicit)
 
-    def test_lite_lane_blocked_for_mentions_routed_tools_media_and_cross_group_recall(self):
+    def test_lite_lane_blocked_for_mentions_routed_tools_and_cross_group_recall_but_allows_passive_hints(self):
         cases = [
             ('mention_request', {'recent_context_messages': [{'message_id': '1', 'user_id': '5', 'nickname': '小王', 'text': '@哈基米 at一下阿明再说说看'}],
-                                 'reply_target': {'message_id': '1', 'user_id': '5', 'nickname': '小王', 'text': '@哈基米 at一下阿明再说说看'}}, {}),
-            ('target_media', {'recent_context_messages': [{'message_id': '1', 'user_id': '5', 'nickname': '小王', 'text': '@哈基米 看图 [群友发图#ab12]'}],
-                              'reply_target': {'message_id': '1', 'user_id': '5', 'nickname': '小王', 'text': '@哈基米 看图 [群友发图#ab12]'}}, {}),
+                                 'reply_target': {'message_id': '1', 'user_id': '5'}}),
             ('cross_group_person_memory', {'recent_context_messages': [{'message_id': '1', 'user_id': '5', 'nickname': '小王', 'text': '@哈基米 你认识阿明吗'}],
-                                           'reply_target': {'message_id': '1', 'user_id': '5', 'nickname': '小王', 'text': '@哈基米 你认识阿明吗'},
-                                           'scoped_memory_data': ['[M1] 人物99(阿明)·关系印象：银白发星龙\n来源：group:8']}, {}),
+                                           'reply_target': {'message_id': '1', 'user_id': '5'},
+                                           'scoped_memory_data': ['[M1] 人物99(阿明)·关系印象：银白发星龙\n来源：group:8']}),
         ]
-        for expected_reason, ctx, _ in cases:
+        for expected_reason, ctx in cases:
             client = Mock()
             client.decide.return_value = {'deep': {'type': 'noul', 'noul': .01}, 'light': {'type': 'noul', 'noul': .98}}
             claim = {'payload': {'trigger_id': 't1'}, 'task_model_routing': dict(HYDROGEN_ROUTE)}
@@ -361,19 +359,33 @@ class ReplyLaneTests(unittest.TestCase):
             self.assertEqual(result['lane'], 'standard')
             self.assertEqual(claim['task_model_routing'], HYDROGEN_ROUTE)
 
-        # Routed non-passive tool in slim layout also holds on Hydrogen.
+        # Passive background hints (memory.social / diary.read) must NOT block everyday banter from lite.
+        client = Mock()
+        client.decide.return_value = {'deep': {'type': 'noul', 'noul': .01}, 'light': {'type': 'noul', 'noul': .97}}
+        claim = {'payload': {'trigger_id': 't_pass'}, 'task_model_routing': dict(HYDROGEN_ROUTE),
+                 '_prompt_tool_hints': ['diary.read', 'memory.social']}
+        ctx = {'recent_context_messages': [{'message_id': '1', 'user_id': '5', 'nickname': '小王', 'text': '今天好冷呀'}],
+               'reply_target': {'message_id': '1', 'user_id': '5'}}
+        result = turn_decision.apply({'session_key': 'group:7', 'wake_mode': '即时唤醒(被@/私聊)'},
+                                     self.base, ctx, claim, client=client)
+        self.assertNotIn('lite_blocked', result)
+        self.assertEqual(result['lane'], 'lite')
+        self.assertEqual(claim['task_model_routing']['model'], LITE)
+
+        # Routed non-passive tool (including members.mention) in slim layout holds on Hydrogen.
         (self.base / 'aux_config.json').write_text(json.dumps({'decision': CFG, 'tool_layout': {'mode': 'slim'}}))
         client = Mock()
         values = {turn_decision.tool_key(name): .1 for name in ROUTE_HINTS}
-        values[turn_decision.tool_key('context.read')] = .92
+        values[turn_decision.tool_key('members.mention')] = .92
         values.update(deep=.01, light=.97)
         client.decide.return_value = {k: {'type': 'noul', 'noul': v} for k, v in values.items()}
         claim = {'payload': {'trigger_id': 't2'}, 'task_model_routing': dict(HYDROGEN_ROUTE)}
-        ctx = {'recent_context_messages': [{'message_id': '1', 'user_id': '5', 'nickname': '小王', 'text': '翻一下前面记录'}],
-               'reply_target': {'message_id': '1', 'user_id': '5', 'nickname': '小王', 'text': '翻一下前面记录'}}
+        ctx = {'recent_context_messages': [{'message_id': '1', 'user_id': '5', 'nickname': '小王', 'text': '调戏一下阿明'}],
+               'reply_target': {'message_id': '1', 'user_id': '5'}}
         result = turn_decision.apply({'session_key': 'group:7', 'wake_mode': '即时唤醒(被@/私聊)'},
                                      self.base, ctx, claim, client=client)
         self.assertEqual(result['lite_blocked'], 'routed_tool')
+        self.assertIn('members.mention', result['tools'])
         self.assertEqual(claim['task_model_routing'], HYDROGEN_ROUTE)
 
     def test_lite_needs_a_lite_model(self):
@@ -407,8 +419,12 @@ class SlimLayoutTests(unittest.TestCase):
         rows = declarations(set(declared))
         self.assertEqual(rows[-1]['name'], DISPATCH)
         self.assertTrue(all(name in note for name in ROUTE_HINTS))
-        self.assertIn('members.mention', declared)
-        self.assertIn('context.read', tail_note([]))
+        self.assertNotIn('members.mention', declared)  # Hydrogen stays on lean 10-tool CORE.
+        self.assertIn('members.mention', tail_note([]))
+        lite_declared, lite_offered = slim_layout({'session_key': 'group:7'}, names, selected, routed=['members.mention'], lite=True)
+        self.assertEqual(lite_declared, [name for name in LITE_CORE if name in names | {DISPATCH}])
+        self.assertIn('members.mention', lite_declared)
+        self.assertNotIn('members.mention', lite_offered)
 
     def test_dispatched_unwraps_nested_flat_and_string_args(self):
         nested = dispatched(call(DISPATCH, name='time.now', args={'zone': 'x'}))

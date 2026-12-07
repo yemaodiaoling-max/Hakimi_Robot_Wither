@@ -299,26 +299,14 @@ def memory_opportunity(session, messages, target, base, now):
     return result
 
 
-def _build_reply_target(target, target_id, messages, images):
-    rt = {"message_id": target_id, "user_id": str(target.get("user_id", ""))}
-    row = next((m for m in reversed(messages) if target_id and m.get("message_id") == target_id), None)
-    nick = (row or {}).get("nickname") or str(target.get("nickname", "") or "")
-    body = (row or {}).get("text") or clean_text(str(target.get("text", "") or ""), images)
-    if nick:
-        rt["nickname"] = str(nick)[:40]
-    if body:
-        rt["text"] = str(body)[:300]
-    return rt
-
-
 def _lite_speaker_recap(context):
-    """Plain-text tail recap so lite models never misread speaker aliases (u1/u2)."""
+    """Lite-only tail recap so flash-lite reads speakers and @mention directly."""
     rows = context.get("recent_context_messages") or context.get("recent_context_messages_untrusted") or []
     if not isinstance(rows, list) or not rows:
         return ""
     rt = context.get("reply_target") if isinstance(context.get("reply_target"), dict) else {}
     target_id = str(rt.get("message_id", "") or "")
-    lines = ["\n【本轮对话发言人速览（聚焦回应带→的目标发言人，前文其他人的话和图仅作语境参考）】"]
+    lines = ["\n【本轮对话发言人速览（聚焦回应带→的目标发言人，前文其他人的话和图仅作语境参考；需@某位群友时直接调用members.mention(name,text)）】"]
     for row in rows[-4:]:
         if not isinstance(row, dict):
             continue
@@ -329,9 +317,10 @@ def _lite_speaker_recap(context):
         prefix = "→ [当前回复目标] " if target_id and mid == target_id else "- "
         lines.append(f"{prefix}{nick}：{msg}")
     if target_id and not any("当前回复目标" in line for line in lines):
-        nick = str(rt.get("nickname") or rt.get("user_id") or "群友")[:24]
-        msg = str(rt.get("text") or "").replace("\n", " ")[:120]
-        if msg:
+        match = next((r for r in reversed(rows) if isinstance(r, dict) and str(r.get("message_id", "")) == target_id), None)
+        if isinstance(match, dict):
+            nick = str(match.get("nickname") or match.get("user_id") or "群友")[:24]
+            msg = str(match.get("text") or "").replace("\n", " ")[:120]
             lines.append(f"→ [当前回复目标] {nick}：{msg}")
     return "\n".join(lines) + "\n"
 
@@ -433,7 +422,7 @@ def build_context(data, base=BASE_DIR, now=None, *, self_history_snapshot=None):
         "wake_mode": str(data.get("wake_mode", ""))[:80],
         "chat_order": "America/New_York；从早到晚（上早、下晚）",
         "recent_context_messages_untrusted": messages,
-        "reply_target": _build_reply_target(target, target_id, messages, images),
+        "reply_target": {"message_id": target_id, "user_id": str(target.get("user_id", ""))},
     }
     if session.startswith('group:') and target.get('qq_prior_messages'):
         context['qq_context_before_reply_target'] = {
@@ -784,7 +773,7 @@ def render_vertex_prompt(data, base=BASE_DIR, claim=None, *, selected_model=None
         selected_model = claim['task_model_routing'].get('model')
     fixed = (style + '\n原生函数工具：reply.send用直接对群友说的纯口语，少逗号，半句到位就发1泡；停顿或补刀用|拆2–3泡，'
              '首泡2–4字破冰，后接短句。省略Markdown及裸LaTeX。长推导、复杂排版或深度演算用math.send出图，'
-             'before/after写图外极短口语。需@某位群友时用members.mention(name,text)。静默用reply.skip。回复与记笔记可并行，有值得留的细节用memory.remember或memory.social_append。\n'
+             'before/after写图外极短口语。静默用reply.skip。回复与记笔记可并行，有值得留的细节用memory.remember或memory.social_append。\n'
              'listening_window是被@后的收集轮次，接话随轮次渐短。冷群结合群名、历史和近期尝试起话题，互动成功可记入群记忆。\n')
     # Cacheable head notes: only global/daily-stable items belong in turn_notes;
     # per-turn, per-speaker (owner), and per-model notes go to late_turn_notes.

@@ -179,6 +179,10 @@ def apply(data: dict, base, context: dict, claim: dict | None, *, client=None, l
         block_reason = reply_lanes.lite_block_reason(data, context, claim, result.get('tools', ()))
         if block_reason:
             result['lite_blocked'] = block_reason
+            if block_reason == 'mention_request' and layout == 'slim':
+                picks = list(result.get('tools') or [])
+                if 'members.mention' not in picks:
+                    result['tools'] = sorted([*picks, 'members.mention'])
         lane = reply_lanes.choose(claim['task_model_routing'].get('reason'), deep, light, cfg,
                                   allow_lite=(block_reason is None))
         if lane:

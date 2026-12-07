@@ -55,8 +55,10 @@ def askable(claim: dict | None, cfg: dict) -> bool:
 import re
 
 _BOT_AT_PREFIX = re.compile(r'^(?:\[CQ:at,qq=[^\]]+\]\s*|@(?:哈基米|9000000000000000001)\s*)+')
-_TARGET_MEDIA_RE = re.compile(r'\[(?:群友发图|CQ:(?:image|video|file),|QQ视频 video\.watch_attachment)')
 _RECALL_PERSON_RE = re.compile(r'认识|记得|认得|印象|了解|是谁')
+# Only explicit action/recall prompt hints hold on Hydrogen; passive hints like
+# social_memory_opportunity (memory.social) or own_diary_memory (diary.read) never block lite.
+_ACTIVE_PROMPT_HINTS = frozenset({'daily_report.read', 'daily_report.send', 'memory.graph'})
 
 
 def lite_block_reason(data: dict, context: dict, claim: dict | None, routed_tools=()) -> str | None:
@@ -64,8 +66,8 @@ def lite_block_reason(data: dict, context: dict, claim: dict | None, routed_tool
     from hakimi.prompt.tool_selection import LITE_PASSIVE_TOOLS, MENTION_REQUEST
     if any(name not in LITE_PASSIVE_TOOLS for name in (routed_tools or ())):
         return 'routed_tool'
-    hints = (claim or {}).get('_prompt_tool_hints') or ()
-    if hints:
+    hints = set((claim or {}).get('_prompt_tool_hints') or ())
+    if hints & _ACTIVE_PROMPT_HINTS:
         return 'prompt_tool_hint'
     rt = context.get('reply_target') if isinstance(context.get('reply_target'), dict) else {}
     target_text = str(rt.get('text') or '')
@@ -80,14 +82,6 @@ def lite_block_reason(data: dict, context: dict, claim: dict | None, routed_tool
     stripped = _BOT_AT_PREFIX.sub('', target_text.strip()).strip()
     if stripped and MENTION_REQUEST.search(stripped):
         return 'mention_request'
-    if _TARGET_MEDIA_RE.search(target_text):
-        return 'target_media'
-    payload_msgs = data.get('recent_context_messages') if isinstance(data, dict) else None
-    target_id = str(rt.get('message_id') or '')
-    if target_id and isinstance(payload_msgs, list):
-        raw_target = next((m for m in reversed(payload_msgs) if isinstance(m, dict) and str(m.get('message_id', '')) == target_id), None)
-        if isinstance(raw_target, dict) and (raw_target.get('image_paths') or _TARGET_MEDIA_RE.search(str(raw_target.get('text', '')))):
-            return 'target_media'
     notes = context.get('scoped_memory_data') or ()
     if stripped and _RECALL_PERSON_RE.search(stripped) and any(
         '人物' in str(n) and '来源：group:' in str(n) for n in notes
