@@ -452,6 +452,40 @@ def build_qq_feedback_engine(config, ledger, memory, *, timeout=90):
         timeout=timeout, long_text=True)
 
 
+def _qq_feedback_fallback_profile(config):
+    """Sol on the Claude-line account when it is a different account from the selection profile."""
+    path = config.get('claude_video_profile')
+    if not path or not config.get('video_selection_profile'):
+        raise CognitionUnavailable('qq_feedback_fallback_unavailable')
+    profile = load_profile(path)
+    primary = load_video_selection_profile(config)
+    try:
+        same = _same_relay_account(primary.base_url, primary.api_key_file, profile.base_url, profile.api_key_file)
+    except (OSError, ValueError, TypeError):
+        raise CognitionUnavailable('qq_feedback_fallback_unavailable') from None
+    if profile.observer_model != 'gpt-6.2-sol' or not profile.raw.get('single_pass') or same:
+        raise CognitionUnavailable('qq_feedback_fallback_unavailable')
+    return profile
+
+
+def qq_feedback_fallback_ready(config):
+    try:
+        _qq_feedback_fallback_profile(config)
+    except CognitionUnavailable:
+        return False
+    return True
+
+
+def build_qq_feedback_fallback_engine(config, ledger, memory, *, timeout=90):
+    """Second account for the closing QQ video notes, used only after the first account's call fails."""
+    from .video_budget import video_budget
+
+    profile = _qq_feedback_fallback_profile(config)
+    return _video_engine(profile, ledger, memory, dict(
+        audit_costs=False, spend_ledger=video_budget(config, lane='qq_video'), single_pass=True),
+        timeout=timeout, long_text=True)
+
+
 def has_video_profiles(config):
     return any(config.get(key) for key in (*VIDEO_PROFILES.values(), 'video_native_vertex_model'))
 

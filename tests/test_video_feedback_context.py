@@ -154,3 +154,27 @@ class VideoFeedbackContextTest(unittest.TestCase):
             self.assertEqual(task1['question'], second_request[2])
             self.assertNotEqual(task1['request_id'], task2['request_id'])
             self.assertNotIn('SIGNED_MEDIA_URL', json.dumps(task2['question']))
+
+    def test_failed_summary_still_hands_over_what_was_watched(self):
+        from hakimi.tools.bilibili_video import SEGMENTS_TOTAL_LIMIT, brief
+        summaries = [dict(start=10.0 * i, end=10.0 * i + 10, text=f'第{i}段画面' + '内容' * 200, evidence_ids=['x'])
+                     for i in range(40)]
+        report = dict(ok=True, status='partial', title='测试视频', coverage_status='complete',
+                      warning='QQ_VIDEO_SYNTHESIS_UNAVAILABLE', summaries=list(reversed(summaries)),
+                      feedback=dict(status='unavailable', video_notes='', error='provider_http_403'))
+        view = brief(report)
+        segments = view['observed_segments']
+        self.assertIn('别说打不开', view['segments_note'])
+        self.assertEqual(view['feedback']['error'], 'provider_http_403')
+        self.assertTrue(segments[0]['text'].startswith('第0段'))
+        self.assertTrue(segments[-1]['text'].startswith('第39段'))
+        self.assertEqual([s['start'] for s in segments], sorted(s['start'] for s in segments))
+        self.assertLessEqual(sum(len(s['text']) for s in segments), SEGMENTS_TOTAL_LIMIT)
+        self.assertNotIn('evidence_ids', segments[0])
+        # Short videos keep every chunk.
+        short = dict(report, summaries=summaries[:3])
+        self.assertEqual(len(brief(short)['observed_segments']), 3)
+        # Successful notes stay the only content, as before.
+        done = dict(report, feedback=dict(status='extracted', video_notes='看到了换色。'))
+        self.assertNotIn('observed_segments', brief(done))
+        self.assertNotIn('observed_segments', brief(dict(report, summaries=[])))

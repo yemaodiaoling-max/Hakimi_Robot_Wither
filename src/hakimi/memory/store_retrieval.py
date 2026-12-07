@@ -24,6 +24,12 @@ _BILI_GENERIC_TERMS = frozenset({
     "我了", "了吗", "么样", "讲了", "了什", "吃啥", "干嘛",
 })
 
+_UID_RE = re.compile(r"[1-9][0-9]{0,19}")
+_PERSON_ALIAS_STOPWORDS = frozenset({
+    "群友", "朋友", "大家", "你们", "我们", "他们", "她们", "有人", "别人", "自己",
+    "哈基米", "机器人", "助手", "管理员", "群主", "SELF", "用户",
+})
+
 
 class StoreRetrievalMixin:
     """Mixin of MemoryStore; see memory_store."""
@@ -76,6 +82,29 @@ class StoreRetrievalMixin:
         users = {str(row.get("user_id", "")) for row in messages}
         focus = str(target.get("user_id", ""))
         users.add(focus)
+        self_ids = {str(target.get("self_id", "")), "9000000000000000001", "SELF", ""}
+        mentioned_users = set()
+        for uid in re.findall(r"(?:@|qq=)([1-9][0-9]{0,19})", query):
+            if uid not in self_ids:
+                mentioned_users.add(uid)
+                users.add(uid)
+        for uid in (target.get("direct_targets") or ()):
+            uid_s = str(uid or "")
+            if _UID_RE.fullmatch(uid_s) and uid_s not in self_ids:
+                mentioned_users.add(uid_s)
+                users.add(uid_s)
+        nick_by_uid = {}
+        query_lower = query.lower()
+        for row in [*messages, target]:
+            if not isinstance(row, dict):
+                continue
+            uid_s = str(row.get("user_id", "") or "")
+            nick = str(row.get("nickname", "") or "").strip()
+            if _UID_RE.fullmatch(uid_s) and nick and nick not in _PERSON_ALIAS_STOPWORDS and not nick.startswith("用户" + uid_s):
+                nick_by_uid[uid_s] = nick
+                if len(nick) >= 2 and nick.lower() in query_lower and uid_s not in self_ids:
+                    mentioned_users.add(uid_s)
+                    users.add(uid_s)
         scope, params = self.scope(session, users, cross_groups)
         live = " AND (r.expires=0 OR r.expires>?)"
         candidates = OrderedDict()
@@ -162,29 +191,133 @@ class StoreRetrievalMixin:
                 except Exception:
                     pass
 
+            # Resolve explicitly named people across groups (cached 60s; Pool A2
+            # restricts matches to active shared=1 group person cards only, never
+            # touching private sessions of absent users).
+            named_cross_users = set()
+            if query_lower.strip():
+                cache_entry = getattr(self, "_cross_alias_cache", None)
+                if not cache_entry or (now - cache_entry[0]) > 60:
+                    pairs = []
+                    try:
+                        pairs = db.execute(
+                            "SELECT DISTINCT substr(node_id, 8), alias FROM graph_aliases "
+                            "WHERE session LIKE 'group:%' AND node_id LIKE 'person:%' AND alias!=''"
+                        ).fetchall()
+                    except sqlite3.Error:
+                        pairs = []
+                    if not pairs:
+                        # Lightweight fallback for minimal DBs without graph_aliases.
+                        try:
+                            p_uids = [r[0] for r in db.execute(
+                                "SELECT DISTINCT user_id FROM records WHERE kind='person' AND state='active' "
+                                "AND shared=1 AND session LIKE 'group:%' AND user_id!='' LIMIT 200"
+                            ).fetchall()]
+                            for pu in p_uids:
+                                for (nk,) in db.execute(
+                                    "SELECT DISTINCT nickname FROM records WHERE user_id=? AND kind='chat' "
+                                    "AND nickname!='' AND state!='deleted' LIMIT 4",
+                                    (pu,),
+                                ).fetchall():
+                                    pairs.append((pu, nk))
+                        except sqlite3.Error:
+                            pairs = []
+                    cleaned_pairs = []
+                    seen_pair = set()
+                    for uid_val, alias_val in pairs:
+                        uid_s = str(uid_val or "")
+                        alias_s = str(alias_val or "").strip()
+                        if (not _UID_RE.fullmatch(uid_s) or len(alias_s) < 2
+                                or alias_s in _PERSON_ALIAS_STOPWORDS or alias_s.startswith("用户" + uid_s)):
+                            continue
+                        key_p = (uid_s, alias_s.lower())
+                        if key_p not in seen_pair:
+                            seen_pair.add(key_p)
+                            cleaned_pairs.append((uid_s, alias_s, alias_s.lower()))
+                    self._cross_alias_cache = (now, cleaned_pairs)
+                else:
+                    cleaned_pairs = cache_entry[1]
+                for uid_s, alias_s, alias_low in cleaned_pairs:
+                    if uid_s not in self_ids and alias_low in query_lower:
+                        mentioned_users.add(uid_s)
+                        nick_by_uid.setdefault(uid_s, alias_s)
+                        if uid_s not in users:
+                            named_cross_users.add(uid_s)
+
             # Latest personal cards, with the same correction shadowing as before.
-            cards = list(db.execute("SELECT r.* FROM records r WHERE r.kind='person' AND " + scope + live +
-                " AND NOT EXISTS (SELECT 1 FROM records n WHERE n.kind='person' AND n.user_id=r.user_id AND n.key=r.key "
+            # Query active/mentioned participants first so a busy group's >40 older
+            # member cards never truncate out present or cross-group mentioned people.
+            card_shadow = (
+                " AND NOT EXISTS (SELECT 1 FROM records n WHERE n.kind='person' AND n.state='active' "
+                "AND n.user_id=r.user_id AND n.key=r.key "
                 "AND (n.session=r.session OR n.shared=1 AND r.shared=1) AND (n.at>r.at OR (n.at=r.at AND n.id>r.id))) "
-                "ORDER BY r.at DESC LIMIT 40", [*params, now]))
+            )
+            cards = []
+            seen_card_ids = set()
+            def _collect_cards(rows):
+                for row in rows:
+                    if row['id'] not in seen_card_ids:
+                        seen_card_ids.add(row['id'])
+                        cards.append(row)
+
+            scoped_uids = sorted({str(u) for u in users if _UID_RE.fullmatch(str(u))})[:20]
+            if scoped_uids:
+                u_marks = ','.join('?' for _ in scoped_uids)
+                _collect_cards(db.execute(
+                    f"SELECT r.* FROM records r WHERE r.kind='person' AND r.user_id IN ({u_marks}) AND "
+                    + scope + live + card_shadow + "ORDER BY r.at DESC",
+                    [*scoped_uids, *params, now],
+                ).fetchall())
+            if named_cross_users:
+                nc_uids = sorted(named_cross_users)[:8]
+                nc_marks = ','.join('?' for _ in nc_uids)
+                _collect_cards(db.execute(
+                    f"SELECT r.* FROM records r WHERE r.kind='person' AND r.state='active' AND r.shared=1 "
+                    f"AND r.session LIKE 'group:%' AND r.user_id IN ({nc_marks})"
+                    + live + card_shadow + "ORDER BY r.at DESC",
+                    [*nc_uids, now],
+                ).fetchall())
+            _collect_cards(db.execute(
+                "SELECT r.* FROM records r WHERE r.kind='person' AND " + scope + live + card_shadow +
+                "ORDER BY r.at DESC LIMIT 24",
+                [*params, now],
+            ).fetchall())
+
             personal_query = bool(re.search(r"记得|认识|称呼|叫我|名字|昵称|我是谁|印象|记忆|评价|怎么看我|了解|喜欢|偏好|讨厌|在学|研究|专业|方向|学什么|最近在干", query))
+            present_users = users | named_cross_users
             card_rank = 0
             for card in cards:
                 key_str = str(card['key'] or '')
-                is_focus_card = str(card['user_id'] or '') == focus
-                is_focus_portrait = is_focus_card and (key_str.startswith('关系印象·') or key_str == '核心身份')
-                overlap = len(terms(index_text(card['text'] or '') + ' ' + key_str) & query_terms)
-                relevant = overlap >= 1 or (personal_query and card['user_id'] in users) or is_focus_portrait
-                if is_focus_card and key_str == '称呼' and personal_query:
+                card_uid = str(card['user_id'] or '')
+                is_mentioned_card = card_uid in mentioned_users
+                is_focus_card = card_uid == focus
+                is_present_user = card_uid in present_users
+                is_portrait = key_str.startswith('关系印象·') or key_str == '核心身份'
+                is_focus_portrait = is_focus_card and is_portrait
+                card_terms = terms(index_text(card['text'] or '') + ' ' + key_str)
+                overlap = len(card_terms & query_terms)
+                meaningful_overlap = len((card_terms & query_terms) - _BILI_GENERIC_TERMS)
+                if is_mentioned_card:
                     relevant = True
+                elif is_focus_portrait or (is_focus_card and key_str == '称呼' and personal_query):
+                    relevant = True
+                elif is_present_user:
+                    relevant = overlap >= 1 or personal_query
+                else:
+                    relevant = meaningful_overlap >= 2
                 if relevant:
                     card_rank += 1
                     add(card, 'card', card_rank)
-                    if is_focus_card and card['id'] in candidates:
-                        if personal_query:
-                            candidates[card['id']]['score'] += 0.06 if (key_str.startswith('关系印象·') or key_str == '核心身份') else 0.03
-                        elif is_focus_portrait:
-                            candidates[card['id']]['score'] += 0.025
+                    if card['id'] in candidates:
+                        if is_mentioned_card:
+                            candidates[card['id']]['score'] += 0.09 if is_portrait else 0.05
+                        elif is_focus_card:
+                            if personal_query:
+                                candidates[card['id']]['score'] += 0.06 if is_portrait else 0.03
+                            elif is_portrait:
+                                candidates[card['id']]['score'] += 0.025
+                        elif personal_query and is_present_user and is_portrait:
+                            candidates[card['id']]['score'] += 0.02
 
             pref_rank = 0
             for row in db.execute("SELECT r.* FROM records r WHERE r.kind='preference' AND r.state='active' AND r.session=?" + live +
@@ -406,7 +539,36 @@ class StoreRetrievalMixin:
                 max_len = 240 if row["kind"] == "person" else 220 if row["kind"] != "chat" else 100
                 excerpt = ("…" if start or chunk and chunk["start_offset"] else "") + text[start:start + max_len]
                 if row["kind"] == "person":
-                    label = "人物" + row["user_id"] + "·" + row["key"]
+                    uid_s = str(row["user_id"] or "")
+                    nick = nick_by_uid.get(uid_s, "")
+                    if not nick and _UID_RE.fullmatch(uid_s):
+                        cand_nick = ""
+                        try:
+                            n_row = db.execute(
+                                "SELECT alias FROM graph_aliases WHERE node_id=? AND session LIKE 'group:%' "
+                                "AND alias!='' ORDER BY last_seen DESC LIMIT 1",
+                                ("person:" + uid_s,),
+                            ).fetchone()
+                            if n_row:
+                                cand_nick = str(n_row[0] or "").strip()
+                        except sqlite3.Error:
+                            pass
+                        if not cand_nick:
+                            try:
+                                n_row = db.execute(
+                                    "SELECT nickname FROM records WHERE user_id=? AND kind='chat' AND key='' "
+                                    "AND nickname!='' AND state!='deleted' ORDER BY at DESC LIMIT 1",
+                                    (uid_s,),
+                                ).fetchone()
+                                if n_row:
+                                    cand_nick = str(n_row[0] or "").strip()
+                            except sqlite3.Error:
+                                pass
+                        if cand_nick and cand_nick not in _PERSON_ALIAS_STOPWORDS and not cand_nick.startswith("用户" + uid_s):
+                            nick = cand_nick
+                            nick_by_uid[uid_s] = nick
+                    uid_label = f"{uid_s}({nick})" if nick and nick not in str(row["key"] or "") else uid_s
+                    label = "人物" + uid_label + "·" + row["key"]
                 elif row["kind"] == "chat":
                     label = ("本群" if row["session"] == session else "他群账号" + row["user_id"]) + (
                         "原话" if row['text'] else "要点")

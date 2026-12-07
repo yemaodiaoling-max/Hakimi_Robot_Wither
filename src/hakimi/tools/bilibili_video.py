@@ -528,7 +528,34 @@ def notes_receipt(report, *, keep_frame_path=False):
                           if key in feedback}
     if keep_frame_path and '_frame_path' in report and 'screenshot' in result['feedback']:
         result['_frame_path'] = report['_frame_path']
+    if not feedback['video_notes'].strip():
+        segments = observed_segments(report)
+        if segments:
+            result['observed_segments'] = segments
+            result['segments_note'] = SEGMENTS_NOTE
     return result
+
+
+SEGMENTS_NOTE = ('收尾总结这一步没成功，但视频已经实际看过：observed_segments是逐段看到/听到的记录'
+                 '（秒数为视频内时间）。照这些内容回答，别说打不开或没看；没覆盖到的部分不要编。')
+SEGMENT_TEXT_LIMIT, SEGMENTS_TOTAL_LIMIT = 300, 2400
+
+
+def observed_segments(report):
+    """The video bot's own per-chunk observations, bounded and in time order, for when the summary failed."""
+    rows = [row for row in report.get('summaries') or () if isinstance(row, dict)
+            and isinstance(row.get('text'), str) and row['text'].strip()
+            and isinstance(row.get('start'), (int, float)) and isinstance(row.get('end'), (int, float))]
+    rows.sort(key=lambda row: row['start'])
+    if not rows:
+        return []
+    # Shorten every chunk evenly so the ending survives as well as the opening.
+    limit = max(40, min(SEGMENT_TEXT_LIMIT, SEGMENTS_TOTAL_LIMIT // len(rows)))
+    if limit * len(rows) > SEGMENTS_TOTAL_LIMIT:
+        step = len(rows) / (SEGMENTS_TOTAL_LIMIT // limit)
+        rows = [rows[int(i * step)] for i in range(SEGMENTS_TOTAL_LIMIT // limit - 1)] + [rows[-1]]
+    return [dict(start=round(row['start'], 1), end=round(row['end'], 1), text=row['text'].strip()[:limit])
+            for row in rows]
 
 
 def brief(report):

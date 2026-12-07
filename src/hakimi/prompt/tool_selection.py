@@ -81,6 +81,94 @@ def remember_tools(payload, added, base=None, *, now=None):
     tool_sticky.touch(base, payload.get('session_key'), set(added) & STICKY, now=now)
 
 
+# Slim layout (aux_config tool_layout.mode == "slim"): these are the only declared
+# tools on ordinary turns, in a fixed order, so the declarations prefix is the same
+# for every turn and every request of a turn.  Everything else is offered after
+# the context (tail note) and called through tools.call.
+CORE = ('reply.send', 'reply.skip', 'members.mention', 'memory.read', 'memory.search',
+        'memory.social_append', 'memory.remember', 'web.search', 'web.read', 'tools.list', 'tools.call')
+DISPATCH = 'tools.call'
+# Tools that keep a turn on Hydrogen instead of downgrading to lite when picked.
+LITE_PASSIVE_TOOLS = frozenset({'stickers.list', 'stickers.collect'})
+MENTION_REQUEST = re.compile(
+    r'(?:^|[\s，。！？,!?]|去|来|帮我|帮忙|快|再|顺便)(?:@|at|艾特)\s*(?:一下|下|他|她|它|那位|[^\s，。！？,!?]{1,12})'
+    r'|(?:叫|喊|艾特|at)一下[^\s，。！？,!?]{1,12}'
+    r'|\bmembers\.mention\b', re.I
+)
+# Tools the decision model may offer for a turn.  Drawing and voice stay intent-only.
+# members.mention lives in CORE so both Hydrogen and lite can invoke it directly.
+ROUTE_HINTS = {
+    'math.send': '长推导/公式排版成图发送',
+    'calculator.evaluate': '精确计算',
+    'context.read': '翻更早的聊天记录',
+    'web.sources': '群友追问之前回复的来源',
+    'stickers.list': '挑表情包发送',
+    'stickers.collect': '收藏群友发的图当表情',
+    'images.list': '查看本轮可读的图片',
+    'image.read': '读取一张图片内容',
+    'video.watch': '看B站视频链接',
+    'video.watch_miniapp': '看B站小程序卡片视频',
+    'diary.read': '翻自己的日记',
+    'diary.export': '把日记导出发给群友',
+    'memory.graph': '人物关系/记忆图谱',
+    'memory.social': '查看或重写人物画像',
+    'daily_report.read': '读群日报',
+    'daily_report.send': '发群日报',
+    'files.list': '列出可发送的文件',
+    'files.send': '发送文件',
+    'chat.export': '导出聊天记录文件',
+    'runtime.status': '排查机器人/工具故障',
+    'turn.progress': '长任务先告诉群友进度',
+    'turn.failure': '任务做不了时说明原因',
+}
+
+
+def slim_layout(payload, names, selected, *, routed=()):
+    """(declared, offered) for the slim layout.
+
+    declared is CORE (fixed, never per turn).  offered is what this turn shows in
+    the tail note: the intent-selected optional/on-demand tools plus the decision
+    model's picks, limited to what the turn may discover.
+    """
+    names = set(names) | {DISPATCH}
+    declared = [name for name in CORE if name in names]
+    allowed = discoverable_names(payload, set(names), set(selected))
+    wanted = (set(selected) & (OPTIONAL | ON_DEMAND)) | (set(routed) & set(ROUTE_HINTS))
+    offered = sorted((wanted & allowed) - set(declared))
+    return declared, offered
+
+
+def tail_note(rows):
+    """Tool sheet placed after the context, for tools.call.
+
+    Plain text here is billed far below the same words inside function
+    declarations, so names and per-turn parameters live here, not in the prefix.
+    """
+    shown = {row['name'] for row in rows}
+    others = [name for name in sorted(ROUTE_HINTS) if name not in shown]
+    lines = ['其他工具（用tools.call调用：name填工具名，args填参数对象）。']
+    if others:
+        lines.append('需要时先用tools.list(tool_name)查参数：' + '、'.join(others))
+    if rows:
+        lines.append('本轮可能用到（*为必填）：')
+    for row in rows:
+        schema = row.get('parametersJsonSchema') or {}
+        required = set(schema.get('required') or ())
+        params = []
+        for key, spec in (schema.get('properties') or {}).items():
+            text = key + ('*' if key in required else '')
+            if isinstance(spec, dict):
+                kind = spec.get('type', '')
+                if spec.get('enum'):
+                    kind = '|'.join(map(str, spec['enum']))
+                hint = str(spec.get('description', '')).strip().replace('\n', ' ')
+                text += ':' + str(kind) + (' ' + hint[:60] if hint else '')
+            params.append(text)
+        description = str(row.get('description', '')).strip().replace('\n', ' ')
+        lines.append('- ' + row['name'] + '(' + '; '.join(params) + ')' + (' ' + description[:120] if description else ''))
+    return '\n'.join(lines)
+
+
 def select_names(payload, names, base=None, *, hints=(), research=False):
     names = set(names)
     if isinstance(payload.get('internal_review'), dict):

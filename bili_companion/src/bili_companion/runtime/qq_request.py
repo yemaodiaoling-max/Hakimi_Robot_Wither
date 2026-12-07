@@ -177,13 +177,14 @@ def coverage_state(duration,clips):
 class QQVideoRequests:
     def __init__(self, database, memory, platform, collector, engine, *, clock=time.time,
                  engine_factory=None,max_workers=2,monotonic=time.monotonic,
-                 feedback_engine_factory=None, observation_route=''):
+                 feedback_engine_factory=None, observation_route='', feedback_fallback_factory=None):
         self.database, self.memory, self.platform = database, memory, platform
         self.collector, self.engine, self.clock = collector, engine, clock
         self.engine_factory=engine_factory
         self.max_workers=min(2,max(1,int(max_workers))) if engine_factory else 1
         self.monotonic=monotonic
         self.feedback_engine_factory = feedback_engine_factory
+        self.feedback_fallback_factory = feedback_fallback_factory if feedback_engine_factory else None
         self.observation_route = observation_route
         if Path(engine.ledger.database.path).resolve() != Path(database.path).resolve():
             raise ValueError('QQ calls must use the isolated request database')
@@ -307,30 +308,55 @@ class QQVideoRequests:
             'chapters最多5项，segment_indices引用给定段落编号；完整覆盖时综述必须综合开头、中段和结尾。')
         if len(segments)==1:
             instruction+='只有一个观测段落时，综述及章节的segment_indices只能为[0]；篇幅随实际材料精简，短片无需扩写至250至400字。'
-        remaining=deadline-self.monotonic()
-        if remaining<2:raise TimeoutError('summary_deadline')
-        engine = self.feedback_engine_factory(timeout=min(90,remaining-1)) if self.feedback_engine_factory else self.engine
-        summary_engine=getattr(engine,'text_engine',None) or engine
-        if hasattr(summary_engine.client,'timeout'):summary_engine.client.timeout=max(1,min(90,remaining-1))
-        token=engine.ledger.owner.set(request_id)
-        try:
-            payload=engine._payload(instruction,data)
-            if self.feedback_engine_factory:
-                payload['generationConfig']['maxOutputTokens']=8192
-            if hasattr(engine,'call_validated'):
-                response,identity,_=engine.call_validated(engine.observer_model,payload,
-                    response_validator=lambda response:validate_summary(response,segments,result['coverage_status']),
-                    purpose='video-qq-summary')
-            else:
-                response,identity,_=engine._call(engine.observer_model,payload,purpose='video-qq-summary')
-        finally:engine.ledger.owner.reset(token)
-        result['model_request_ids'].append(identity)
-        parsed=validate_summary(response,segments,result['coverage_status'])
+        factories=self._feedback_factories() or [None]
+        for attempt,factory in enumerate(factories):
+            remaining=deadline-self.monotonic()
+            if remaining<2:raise TimeoutError('summary_deadline')
+            try:
+                engine = factory(timeout=min(90,remaining-1)) if factory else self.engine
+                summary_engine=getattr(engine,'text_engine',None) or engine
+                if hasattr(summary_engine.client,'timeout'):summary_engine.client.timeout=max(1,min(90,remaining-1))
+                token=engine.ledger.owner.set(request_id)
+                try:
+                    payload=engine._payload(instruction,data)
+                    if factory:
+                        payload['generationConfig']['maxOutputTokens']=8192
+                    if hasattr(engine,'call_validated'):
+                        response,identity,_=engine.call_validated(engine.observer_model,payload,
+                            response_validator=lambda response:validate_summary(response,segments,result['coverage_status']),
+                            purpose='video-qq-summary')
+                    else:
+                        response,identity,_=engine._call(engine.observer_model,payload,purpose='video-qq-summary')
+                finally:engine.ledger.owner.reset(token)
+                result['model_request_ids'].append(identity)
+                parsed=validate_summary(response,segments,result['coverage_status'])
+            except Exception as exc:
+                if attempt+1>=len(factories) or not self._try_next_account(exc):raise
+                self._note_failover(result,exc)
+                continue
+            break
         result.update(parsed)
         overview=parsed['overview'];evidence_ids=parsed['overview_evidence_ids'];output=parsed['chapters']
         label='整片' if result['coverage_status']=='complete' else '部分时段'
         self.memory.revise(scope,('QQ按需观看'+label+'连续综述：'+overview+'\n'+'；'.join(c['summary'] for c in output))[:4000],
             evidence_ids,note_id='qq-view-'+request_id+'-overall')
+
+    def _feedback_factories(self):
+        """Sol accounts for the closing QQ summary, in order: the second only after the first fails."""
+        return [factory for factory in (self.feedback_engine_factory, self.feedback_fallback_factory) if factory]
+
+    @staticmethod
+    def _try_next_account(exc):
+        """A refused or failed call may succeed on another account; spent budget or time will not."""
+        from bili_companion.cognition.live import BudgetPaused
+        return not isinstance(exc, (BudgetPaused, TimeoutError))
+
+    @staticmethod
+    def _note_failover(report, exc):
+        report.setdefault('model_request_ids', []).extend(getattr(exc, 'request_ids', ()))
+        code = getattr(exc, 'cause_code', getattr(exc, 'code', None))
+        code = code if isinstance(code, str) and re.fullmatch('[a-zA-Z0-9_]{1,80}', code) else type(exc).__name__
+        report.setdefault('summary_failovers', []).append(code)
 
     def add_feedback(self, request_id, request, report, deadline, *, screenshot_path=None,
                      source=None, input_options=()):
@@ -342,24 +368,34 @@ class QQVideoRequests:
             data, evidence = feedback_data(report, request)
             allow_screenshot = bool(screenshot_path and source is not None)
             data['allow_screenshot'] = allow_screenshot
-            remaining = deadline - self.monotonic()
-            if remaining < 4:
-                raise TimeoutError('summary_deadline')
-            timeout = min(90, max(1, remaining - (8 if allow_screenshot else 1)))
-            engine = self.feedback_engine_factory(timeout=timeout)
-            if engine.observer_model != model:
-                raise SummaryValidationError('feedback_model_mismatch')
-            token = engine.ledger.owner.set(request_id)
-            try:
-                response, identity, _ = engine._call(model, engine._payload(FEEDBACK_INSTRUCTION, data),
-                                                      purpose='video-qq-summary')
-            finally:
-                engine.ledger.owner.reset(token)
-            report.setdefault('model_request_ids', []).append(identity)
-            reported = response.get('_provider_response_metadata', {}).get('reported_model')
-            if not isinstance(reported, str) or not re.fullmatch(r'gpt-6\.2-sol(?:-\d{4}-\d{2}-\d{2})?', reported):
-                raise SummaryValidationError('feedback_model_mismatch')
-            feedback.update(validate_feedback(response, evidence, allow_screenshot=allow_screenshot))
+            factories = self._feedback_factories()
+            for attempt, factory in enumerate(factories):
+                remaining = deadline - self.monotonic()
+                if remaining < 4:
+                    raise TimeoutError('summary_deadline')
+                timeout = min(90, max(1, remaining - (8 if allow_screenshot else 1)))
+                try:
+                    engine = factory(timeout=timeout)
+                    if engine.observer_model != model:
+                        raise SummaryValidationError('feedback_model_mismatch')
+                    token = engine.ledger.owner.set(request_id)
+                    try:
+                        response, identity, _ = engine._call(model, engine._payload(FEEDBACK_INSTRUCTION, data),
+                                                              purpose='video-qq-summary')
+                    finally:
+                        engine.ledger.owner.reset(token)
+                    report.setdefault('model_request_ids', []).append(identity)
+                    reported = response.get('_provider_response_metadata', {}).get('reported_model')
+                    if not isinstance(reported, str) or not re.fullmatch(r'gpt-6\.2-sol(?:-\d{4}-\d{2}-\d{2})?', reported):
+                        raise SummaryValidationError('feedback_model_mismatch')
+                    notes = validate_feedback(response, evidence, allow_screenshot=allow_screenshot)
+                except Exception as exc:
+                    if attempt + 1 >= len(factories) or not self._try_next_account(exc):
+                        raise
+                    self._note_failover(report, exc)
+                    continue
+                break
+            feedback.update(notes)
             report['synthesis_status'] = 'completed'
             shot = feedback.pop('screenshot', None)
             remaining = deadline - self.monotonic()
@@ -617,6 +653,10 @@ def build(config):
     def new_feedback_engine(*, timeout):
         from bili_companion.cognition.routing import build_qq_feedback_engine
         return build_qq_feedback_engine(config, calls, memory, timeout=timeout)
+    def new_feedback_fallback(*, timeout):
+        from bili_companion.cognition.routing import build_qq_feedback_fallback_engine
+        return build_qq_feedback_fallback_engine(config, calls, memory, timeout=timeout)
+    from bili_companion.cognition.routing import qq_feedback_fallback_ready
     engine = new_engine()
     observation_models = [engine.observer_model, config.get('video_native_vertex_model'),
                           config.get('video_hydrogen_profile'),
@@ -629,7 +669,8 @@ def build(config):
     observation_route = json.dumps(observation_models, sort_keys=True)
     return QQVideoRequests(database,memory,BilibiliPlatform(config['auth_state_dir']),MediaCollector(),engine,
         engine_factory=new_engine,max_workers=2,observation_route=observation_route,
-        feedback_engine_factory=new_feedback_engine if config.get('video_selection_profile') else None)
+        feedback_engine_factory=new_feedback_engine if config.get('video_selection_profile') else None,
+        feedback_fallback_factory=new_feedback_fallback if qq_feedback_fallback_ready(config) else None)
 
 
 

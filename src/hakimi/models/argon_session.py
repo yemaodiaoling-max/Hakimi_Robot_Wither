@@ -170,6 +170,11 @@ class ArgonSession(VertexSession):
     def _request(self, payload, timeout):
         from hakimi.models import vertex_route, video_hydrogen
 
+        if getattr(self, '_turn_model', None):
+            # A light turn on the lite model: its failures neither count toward the
+            # Hydrogen duty switch nor go to the backup; VertexSession retries it on
+            # the normal model, which takes this path again.
+            return self._vertex_request(payload, timeout)
         started = time.monotonic()
         duty_checked = getattr(self, '_duty_checked', False)
         if getattr(self, '_video_turn', False) and duty_checked:

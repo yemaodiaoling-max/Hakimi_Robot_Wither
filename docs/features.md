@@ -55,6 +55,14 @@
 - 模块：`hakimi.models.video_hydrogen`、`hakimi.models.hydrogen_duty`、`hakimi.models.gateway_text`
 - 开关：config `root:aux_config.json:qq_backup.enabled`
 
+## 决策模型（`decision`）
+
+可选的便宜 AI Studio 模型：主动接话前判断值不值得开口、挑选本轮可选工具、剔除无关记忆，以省主模型 token；不配 key 时一切照旧。
+
+- 模块：`hakimi.models.decision_client`、`hakimi.models.turn_decision`、`hakimi.models.reply_lanes`、`hakimi.prompt.tool_selection`
+- 开关：config `root:aux_config.json:decision.enabled`（默认 auto：找到 key 即启用）；config `root:aux_config.json:tool_layout.mode`（auto/slim/full；auto 随决策模型启用精简工具声明）
+- 备注：key 来源依次为 aux_config 指定文件、凭据库、环境变量 HAKIMI_DECISION_FREE_KEY / HAKIMI_DECISION_PAID_KEY、安装根目录 secrets/aistudio_free.key 与 aistudio_paid.key；免费额度用尽自动改用付费 key，次日太平洋时间零点切回；私聊只走付费 key；连续失败会暂停十分钟，任何失败都按原流程回复。
+
 ## QQ语音（`voice`）
 
 本地CPU转写、会话私有原文与明确请求时的原创音色/短哼唱。

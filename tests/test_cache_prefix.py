@@ -180,6 +180,26 @@ class PrefixTests(unittest.TestCase):
         self.assertNotIn('"session_key"', general)
 
 
+    def test_lite_speaker_recap_lands_in_tail_without_breaking_prefix(self):
+        ctx = self.turn('group:100', profile='study_calm', label='m1')
+        ctx['recent_context_messages_untrusted'] = [
+            {'message_id': 'm0', 'user_id': '11', 'nickname': '甲群友', 'text': '[群友发图#ab12]'},
+            {'message_id': 'm1', 'user_id': '22', 'nickname': '乙群友', 'text': '@哈基米 早呀'},
+        ]
+        ctx['reply_target'] = {'message_id': 'm1', 'user_id': '22', 'nickname': '乙群友', 'text': '@哈基米 早呀'}
+        normal = self.render(ctx)
+        lite = self.render(ctx, selected_model='gemini-3.5-flash-lite')
+        marker = '"reply_target":'
+        self.assertEqual(normal[:normal.index(marker)], lite[:lite.index(marker)])
+        _, wire = lite.rsplit('\n', 1)
+        payload = json.loads(wire)
+        self.assertIn('late_turn_notes', payload)
+        joined = '\n'.join(payload['late_turn_notes'])
+        self.assertIn('当前回复目标', joined)
+        self.assertIn('乙群友', joined)
+        self.assertIn('甲群友', joined)
+
+
 class CliPromptTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()

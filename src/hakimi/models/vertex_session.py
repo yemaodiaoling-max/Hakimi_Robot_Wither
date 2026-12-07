@@ -52,6 +52,28 @@ def _gateway_model(headers, requested):
     return None
 
 
+def dispatched(part):
+    """Unwrap a tools.call part into the call it stands for; other parts are returned unchanged."""
+    from hakimi.prompt.tool_selection import DISPATCH
+    call = part.get('functionCall') if isinstance(part, dict) else None
+    if not call or call.get('name') != DISPATCH:
+        return part
+    args = call.get('args') if isinstance(call.get('args'), dict) else {}
+    inner = args.get('args', None)
+    if isinstance(inner, str):
+        try:
+            inner = json.loads(inner)
+        except ValueError:
+            inner = None
+    if inner is None:  # Arguments given flat next to name.
+        inner = {key: value for key, value in args.items() if key != 'name'}
+    name = args.get('name') if isinstance(args.get('name'), str) else ''
+    unwrapped = {'name': '' if name == DISPATCH else name, 'args': inner if isinstance(inner, dict) else {}}
+    if 'id' in call:
+        unwrapped['id'] = call['id']
+    return dict(part, functionCall=unwrapped, _wire=DISPATCH)
+
+
 def declarations(names=None):
     from hakimi.prompt.tool_catalog import TOOLS
     from hakimi.web.public_pages import TOOLS as WEB_TOOLS
@@ -71,6 +93,17 @@ def declarations(names=None):
     from hakimi.persona.prompt_language import schema as positive_schema
     rows = positive_schema(rows)
     rows = rows + positive_schema([copy.deepcopy(item) for item in WEB_TOOLS if item['name'] not in {row['name'] for row in rows}]) + [{'name': 'image.read', 'description': '读取images.list返回的图片，实际图片内容会直接提供给你。', 'parametersJsonSchema': {'type':'object','properties':{'path':{'type':'string','description':'图片代号，如群友发图#后的几位'}},'required':['path']}}]
+    from hakimi.prompt.tool_selection import DISPATCH
+    if names is not None and DISPATCH in names:
+        # Slim layout: one stable dispatcher instead of per-turn declarations.
+        for row in rows:
+            if row['name'] == 'tools.list':
+                row['description'] = '查看可用工具名；传入tool_name查询完整参数，再用tools.call调用。'
+        rows.append({'name': DISPATCH,
+                     'description': '调用资料末尾“其他工具”里的工具：name填工具名，args填参数对象。',
+                     'parametersJsonSchema': {'type': 'object', 'properties': {
+                         'name': {'type': 'string', 'description': '工具名'},
+                         'args': {'type': 'object', 'description': '该工具的参数'}}, 'required': ['name']}})
     rows = [row for row in rows if names is None or row['name'] in names]
     for row in rows:
         if 'description' in row:
@@ -137,7 +170,8 @@ class VertexSession:
 
     def _request(self, payload, timeout):
         origin = self.env['AGY_LLM_GATEWAY_URL'].rstrip('/')
-        model = self.env['AGY_LLM_GATEWAY_MODELS']
+        # A light turn (decision lane) uses the lite model in the same conversation.
+        model = getattr(self, '_turn_model', None) or self.env['AGY_LLM_GATEWAY_MODELS']
         context = ssl.create_default_context(cafile=self.env['AGY_LLM_GATEWAY_CA_CERT'])
         opener = build_opener(ProxyHandler({}), HTTPSHandler(context=context), _NoRedirect())
         # Pack only the native Vertex wire copy. Provider handoffs and the
@@ -283,9 +317,12 @@ class VertexSession:
         from hakimi.chat.image_permissions import allowed_images_for_session
         from hakimi.tools.qq_cli import _image_bytes
         key = claim['payload']['session_key']
+        image_senders = {}
+        target_id = ''
         if requested is None:
             from hakimi.core.context_window import select_context
             rows, target = select_context(claim['payload'])
+            target_id = str((target or {}).get('message_id', '') or '')
             def strings(value):
                 if isinstance(value, str):
                     yield value
@@ -296,6 +333,14 @@ class VertexSession:
                     for nested in value:
                         yield from strings(nested)
             visible = '\n'.join(strings(rows + [target]))
+            for row in [*rows, target]:
+                if not isinstance(row, dict):
+                    continue
+                row_text = '\n'.join(strings(row))
+                nick = '哈基米' if str(row.get('user_id', '')) == 'SELF' else str(row.get('nickname') or row.get('user_id') or '').strip()[:24]
+                mid = str(row.get('message_id', '') or '')
+                if nick or mid:
+                    image_senders[id(row)] = (row_text, nick, mid)
         else:
             visible = None
         parts = []
@@ -329,7 +374,19 @@ class VertexSession:
                     image.convert('RGBA').save(converted, format='PNG')
                     data = converted.getvalue()
                     mime = 'image/png'
-            parts.extend([{'text': '图片#' + codes[name]},
+            label = '图片#' + codes[name]
+            if requested is None and image_senders:
+                sender_info = None
+                for row_text, nick, mid in image_senders.values():
+                    if name in row_text or codes[name] in row_text:
+                        sender_info = (nick, mid)
+                if sender_info:
+                    s_nick, s_mid = sender_info
+                    if target_id and s_mid == target_id:
+                        label += f'（本轮目标消息由{s_nick or "群友"}发送）'
+                    elif s_nick:
+                        label += f'（前文由{s_nick}发送，非当前回复目标）'
+            parts.extend([{'text': label},
                           {'inlineData': {'mimeType': mime, 'data': base64.b64encode(data).decode('ascii')}}])
         if requested is None:
             from hakimi.models.fallback_media import MAX_IMAGES, prepare_recalled_sticker
@@ -483,14 +540,32 @@ class VertexSession:
         all_names = {row['name'] for row in declarations()}
         progress = getattr(self, '_carbon_progress', None)
         routing = claim.get('task_model_routing') or {}
+        # Set every turn, so a light turn never carries over to the next one.
+        self._turn_model = (routing.get('model') if routing.get('lane') == 'lite' and routing.get('model')
+                            and not review and not progress and not drawing_requested else None)
         research = (bool(progress) or routing.get('reason') == 'source_research'
                     or 'gemini-4-carbon' in (routing.get('model'), self.env.get('AGY_LLM_GATEWAY_MODELS')))
         active_names = select_names(claim['payload'], all_names, self.cwd,
                                     hints=claim.get('_prompt_tool_hints', ()), research=research)
-        # Tools lead the cached prefix: keep the session's recent tools declared.
-        active_names = sticky_names(claim['payload'], all_names, active_names, self.cwd,
-                                    research=research)
-        available_names = discoverable_names(claim['payload'], all_names, active_names)
+        from hakimi.models.aux_config import tool_layout
+        try:
+            slim = not review and not research and tool_layout(self.cwd) == 'slim'
+        except Exception:  # An optional layout must never stop a turn.
+            slim = False
+        tail_names = []
+        if slim:
+            # Fixed declarations for every turn; this turn's extra tools follow the context.
+            from hakimi.prompt.tool_selection import DISPATCH, slim_layout, tail_note
+            available_names = discoverable_names(claim['payload'], all_names, active_names) | {DISPATCH}
+            declared, tail_names = slim_layout(claim['payload'], all_names, active_names,
+                                               routed=claim.get('_routed_tools', ()))
+            active_names = set(declared)
+        else:
+            # Tools lead the cached prefix: keep the session's recent tools declared.
+            active_names = sticky_names(claim['payload'], all_names, active_names, self.cwd,
+                                        research=research)
+            available_names = discoverable_names(claim['payload'], all_names, active_names)
+        shown_names = set(active_names) | set(tail_names)
         from hakimi.models.memory_retrieval import MemoryRetrieval
         retrieval = MemoryRetrieval()
         def remaining():
@@ -507,7 +582,22 @@ class VertexSession:
             self._progress = progress.touch if progress else lambda: coordinator.record_progress(claim['token'])
             if not coordinator.enable_post_reply(claim['token']):
                 raise RuntimeError('vertex_turn_ownership_lost')
-            self.contents.append({'role': 'user', 'parts': [{'text': prompt}] + self.image_loader(claim)})
+            if (not review and not research and (claim.get('_decision') or {}).get('reply') is False):
+                # The decision model judged this proactive turn not worth a reply:
+                # end it as a normal skip before any Vertex request.
+                receipt = self.tool_runner('reply.skip', {}, claim, tool_remaining())
+                if not receipt.get('error') and receipt.get('ok', True):
+                    log_tool_call(self.cwd, 'reply.skip', 'decision_gate', provider='decision',
+                                  trigger_id=claim.get('trigger_id') or claim['payload'].get('trigger_id', ''))
+                    self.note('ready')
+                    return dict(status='SUCCESS', response='', reply_submitted=False, decision_skipped=True,
+                                usage=dict(input_tokens=0, cached_input_tokens=0, output_tokens=0,
+                                           total_tokens=0, raw={}),
+                                conversation_id=self.conversation_id, num_turns=self.turns)
+            parts = [{'text': prompt}] + self.image_loader(claim)
+            if slim:
+                parts.append({'text': tail_note(declarations(set(tail_names)))})
+            self.contents.append({'role': 'user', 'parts': parts})
             self.context_estimate += estimate_tokens(prompt)
             self.note('running')
             while True:
@@ -543,6 +633,12 @@ class VertexSession:
                                 'provider': 'vertex', 'error_code': str(exc) if isinstance(exc, RuntimeError)
                                 and str(exc).startswith('vertex_') else type(exc).__name__,
                             })
+                        if (getattr(self, '_turn_model', None) and not attempt and remaining() >= 10
+                                and str(exc) != 'vertex_turn_ownership_lost'):
+                            # The lite lane never costs a reply: retry once on the normal model.
+                            self._turn_model = None
+                            self.last_error = None
+                            continue
                         message = str(error.get('message', '')).lower()
                         if (not isinstance(exc, RuntimeError) or attempt or progress
                                 or error.get('http_status') not in {429, 500, 502, 503, 504}
@@ -554,7 +650,7 @@ class VertexSession:
                         self.last_error = None
                 if progress:
                     actual_requests.extend(self._take_carbon_attempts())
-                selected_model = self.env.get('AGY_LLM_GATEWAY_MODELS')
+                selected_model = getattr(self, '_turn_model', None) or self.env.get('AGY_LLM_GATEWAY_MODELS')
                 routed_model = value.get('_gateway_model')
                 actual_model = (routed_model if routed_model and routed_model != selected_model
                                 else value.get('modelVersion') or selected_model)
@@ -599,7 +695,7 @@ class VertexSession:
                     # A complete late reply restores normal waiting next turn;
                     # this turn remains owned by dsh, with no duplicate QQ send.
                     parts = (value.get('candidates') or [{}])[0].get('content', {}).get('parts', [])
-                    ready = any(part.get('functionCall', {}).get('name') in {'members.mention','reply.send','math.send','files.send','chat.export','diary.export','daily_report.send'}
+                    ready = any(dispatched(part).get('functionCall', {}).get('name') in {'members.mention','reply.send','math.send','files.send','chat.export','diary.export','daily_report.send'}
                                 or (part.get('text') and not part.get('thought')) for part in parts)
                     if ready:
                         from hakimi.models.provider_health import ProviderHealth
@@ -625,7 +721,9 @@ class VertexSession:
                 retrieval.begin(content['parts'])
                 discoverable = available_names - retrieval.names if retrieval.exhausted else available_names
                 parts = list(enumerate(content['parts']))
-                if DRAW_TOOL in names:
+                if slim:
+                    parts = [(index, dispatched(part)) for index, part in parts]
+                if DRAW_TOOL in shown_names:
                     # A text reply consumes the only outbox slot for this turn.
                     last_draw = max((i for i, part in parts if part.get('functionCall', {}).get('name') == DRAW_TOOL),
                                     default=-1)
@@ -646,8 +744,11 @@ class VertexSession:
                     if not coordinator.tool_activity(claim['token'], call['name'], tool_remaining()):
                         raise RuntimeError('vertex_turn_ownership_lost')
                     call_args = dict(call.get('args', {}))
+                    wire = part.get('_wire', call['name'])
                     try:
-                        if call['name'] == DRAW_TOOL and DRAW_TOOL not in available_names:
+                        if slim and (call['name'] not in available_names or call['name'] == 'tools.call'):
+                            output = {'error': 'unknown_tool', 'hint': '用tools.list查看可用工具名，再用tools.call调用。'}
+                        elif call['name'] == DRAW_TOOL and DRAW_TOOL not in available_names:
                             output = {'error': 'drawing_not_requested'}
                         elif (drawing_requested and call['name'] == 'reply.send'
                               and claims_completed_drawing(call_args.get('text'))):
@@ -680,12 +781,14 @@ class VertexSession:
                         raise TimeoutError('model_tool_timeout') from None
                     finally:
                         coordinator.tool_activity(claim['token'])
-                    response = {'name': call['name'], 'response': compact_tool_result(output)}
+                    ok = not output.get('error') and output.get('ok', True)
+                    if slim and call['name'] == 'tools.list' and ok and call_args.get('tool_name'):
+                        output = dict(output, call_with='tools.call')
+                    response = {'name': wire, 'response': compact_tool_result(output)}
                     if 'id' in call:
                         response['id'] = call['id']
                     responses[index] = {'functionResponse': response}
-                    ok = not output.get('error') and output.get('ok', True)
-                    if call['name'] == 'tools.list' and ok:
+                    if call['name'] == 'tools.list' and ok and not slim:
                         requested = call_args.get('tool_name')
                         # The model can only call declared tools, so this turn
                         # still grows; later turns start with the tool declared.
@@ -693,7 +796,7 @@ class VertexSession:
                                 and requested not in active_names):
                             active_names.add(requested)
                             remember_tools(claim['payload'], {requested}, self.cwd)
-                    if (not ok and not review and self.last_error and self.last_error.get('tool') == call['name']
+                    if (not ok and not review and not slim and self.last_error and self.last_error.get('tool') == call['name']
                             and 'runtime.status' not in active_names):
                         active_names.add('runtime.status')
                         remember_tools(claim['payload'], {'runtime.status'}, self.cwd)
@@ -753,7 +856,7 @@ class VertexSession:
                 if unconfirmed_claim and not (skipped or submitted):
                     fields = {'provider': 'gemini', 'trigger_id': claim.get('trigger_id', '')}
                     if (not drawing_repaired and not (drawing_cooldown or drawing_uncertain)
-                            and DRAW_TOOL in names and tool_remaining() > 2):
+                            and DRAW_TOOL in (names | shown_names) and tool_remaining() > 2):
                         drawing_repaired = True
                         log_tool_call(self.cwd, DRAW_TOOL, 'reply_repair', **fields)
                         self.contents.append({'role': 'user', 'parts': [*response_parts, {'text': DRAWING_REPAIR_NOTE}]})

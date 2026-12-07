@@ -46,3 +46,46 @@ class SharedPrivateMemoryTests(unittest.TestCase):
                 row = _find_prior_impression(db, dict(session=session,subject_id='hakimi',target_id='42',provenance='gemini_manual'))
                 self.assertEqual(row['id'], 2)
                 self.assertEqual(row['impression'], '私聊新印象')
+
+    def test_cross_group_person_card_recalled_past_40_local_cards_and_by_name_without_private_leak(self):
+        import tempfile
+        from pathlib import Path
+        from hakimi.memory.memory_store import MemoryStore
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            store = MemoryStore(base)
+            now = 1_796_600_000.0
+            store.note({
+                'session_key': 'group:200', 'kind': 'person', 'person_id': '6000001',
+                'key': '关系印象·同群AI·abc', 'note': '自称银白发星龙的bot，擅长硬核物理数学推导。',
+                'shared': True, 'created_at': now - 5000,
+            })
+            store.observe({
+                'session_key': 'group:200', 'message_id': 'c1', 'user_id': '6000001',
+                'nickname': '测试龙娘', 'text': '大家好呀', 'received_at': now - 4000,
+            })
+            store.observe({
+                'session_key': 'private:6000001', 'message_id': 'p1', 'user_id': '6000001',
+                'nickname': '测试龙娘', 'text': '这是绝对不能泄漏的私聊秘密XYZ', 'received_at': now - 3000,
+            })
+            # Fill group:100 with 45 newer unrelated local person cards (> old LIMIT 40).
+            for i in range(45):
+                store.note({
+                    'session_key': 'group:100', 'kind': 'person', 'person_id': str(700000 + i),
+                    'key': f'关系印象·群友·{i}', 'note': f'本群群友{i}的普通日常印象，常聊原神和游戏。',
+                    'shared': True, 'created_at': now - 1000 + i,
+                })
+
+            # 1) Query with @-mention in busy group:100
+            target = {'message_id': 'q1', 'user_id': '800001', 'nickname': '测试群友',
+                      'text': '@哈基米 你认识[CQ:at,qq=6000001] 测试龙娘吗？'}
+            notes = store.retrieve('group:100', [target], target, now=now, budget=1000, limit=4)
+            self.assertTrue(notes and '银白发星龙' in notes[0], notes)
+            self.assertIn('6000001(测试龙娘)', notes[0])
+
+            # 2) Name-only query in brand-new group:300 where 测试龙娘 has never spoken (must NOT leak private chat!)
+            target2 = {'message_id': 'q2', 'user_id': '800001', 'nickname': '测试群友', 'text': '@哈基米 你认识测试龙娘吗？'}
+            notes2 = store.retrieve('group:300', [target2], target2, now=now, budget=1000, limit=4)
+            self.assertTrue(notes2 and '银白发星龙' in notes2[0], notes2)
+            self.assertFalse(any('私聊秘密XYZ' in n for n in notes2), notes2)
