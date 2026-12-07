@@ -190,7 +190,7 @@ def _agent_lane():
     from hakimi.models.fallback_supervisor import coordinator_for
     from hakimi.prompt.prompt_context import activate_context,render_prompt
     from hakimi.core.runtime_io import read_json_cached
-    from hakimi.models import vertex_route
+    from hakimi.models import turn_decision, vertex_route
     command=f'{sys.executable} {RUNTIME}/qq_cli.py'
     consecutive_failures = 0
     while True:
@@ -246,7 +246,7 @@ def _agent_lane():
                 claim = dict(claim, task_model_routing=routing)
             from hakimi.web.search_routing import prepare as prepare_search
             claim['payload']['_web_context'] = prepare_search(claim['payload'],RUNTIME,timeout=min(12,max(.1,claim['deadline']-time.time()-10)))
-            prompt=render_prompt(claim['payload'],RUNTIME,claim,cli_label=command,wait_after_turn=False,native=bool(routing),selected_model=selected_model)
+            prompt=render_prompt(claim['payload'],RUNTIME,claim,cli_label=command,wait_after_turn=False,native=bool(routing),selected_model=selected_model,decide=turn_decision.apply)
             if not review and coordinator.was_superseded(claim['trigger_id']):
                 continue
             activate_context(claim['payload'],RUNTIME,claim=claim)

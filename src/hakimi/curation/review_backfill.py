@@ -121,7 +121,7 @@ def _claim(index, now):
         kind, job = claim['kind'], claim['job']
         table, key = JOBS[kind]
         event_id = int(job) if kind == 'daily' else None
-        from hakimi.ops.recover_reviews import _original_time
+        from hakimi.curation.review_restore import _original_time
         at, basis = _original_time(db,kind,job,claim['at'],event_id)
         db.execute("""INSERT OR IGNORE INTO review_recovery_jobs(kind,job,session,target,
             original_review_at,time_basis,status,reason,prepared_at)

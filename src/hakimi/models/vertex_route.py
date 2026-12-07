@@ -8,6 +8,10 @@ small, credential-free status cache for the console.
 
 Nothing here is allowed to turn an unreadable budget into unlimited credit.
 Any configuration, TLS, authentication, HTTP or schema failure is fail-closed.
+
+The /budget document contract lives in ``vertex_budget_schema``, the state
+files and primary gate in ``vertex_route_state``, the error codes in
+``vertex_route_errors``; all of their names are re-exported here.
 """
 from __future__ import annotations
 from hakimi import paths
@@ -32,28 +36,31 @@ from urllib.request import (
 )
 
 from hakimi.gateway.protocol import MONTHLY_EXHAUSTED, PROJECT, TIMEZONE
+from hakimi.models.vertex_budget_schema import (
+    MODEL, SUPPORTED_MODELS, MONTH_LIMIT, MONTH_LIMIT_TEXT, MEASUREMENT, PRICE_VERIFIED_AT,
+    SCHEMA_VERSION, _DECIMAL, _PERIOD, _DATE, _pacific_month, _iso_utc,
+    _decimal, _money, _monthly_amounts, _credit_as_of, _credit_amount, _credit_grants,
+    _credits, validate_budget_payload,
+)
 from hakimi.models.vertex_model import HYDROGEN, retired_flash, vertex_model
+from hakimi.models.vertex_route_errors import (
+    VertexRouteError, RouteConfigError, GatewayUnavailable, VertexBudgetExceeded,
+)
+from hakimi.models.vertex_route_state import (
+    ROUTE_STATE, BUDGET_STATE, GATE_STATE, SESSION_DIRECTORY, root_for, _state_path,
+    _now_iso, atomic_json, write_budget_status, _read_json, _health, apply_primary_gate,
+    release_primary_gate,
+)
 
-MODEL = HYDROGEN
-SUPPORTED_MODELS = frozenset({MODEL, HYDROGEN, "gemini-3.5-flash-lite", "gemini-4-argon", "gemini-4-carbon"})
 GATEWAY_HOST = "127.0.0.1"
 GATEWAY_PORT = 18765
 GATEWAY_URL = f"https://{GATEWAY_HOST}:{GATEWAY_PORT}"
 PRODUCTION_DIRECTORY = paths.gateway_dir()
-MONTH_LIMIT = Decimal(os.environ.get("HAKIMI_MONTH_LIMIT_USD", "110") or "110")
-MONTH_LIMIT_TEXT = format(MONTH_LIMIT.quantize(Decimal("0.000000001")), "f")
-MEASUREMENT = "gateway_token_estimate"
-PRICE_VERIFIED_AT = "2026-10-27"
 CREDITS_NOTE = "官方赠金余额尚未接入"
-SCHEMA_VERSION = 1
 CACHE_SECONDS = 15
 STATUS_MAX_AGE_SECONDS = 60
 KEY_NAME = "gateway.key"
 CERT_NAME = "gateway-cert.pem"
-ROUTE_STATE = "vertex_route.json"
-BUDGET_STATE = "vertex_budget_status.json"
-GATE_STATE = "vertex_primary_gate.json"
-SESSION_DIRECTORY = "gemini_vertex_sessions_v1"
 OFFICIAL_SPEND_CAP = 'vertex_official_spend_cap_breached'
 
 _REQUIRED_CONFIG = {
@@ -70,44 +77,8 @@ _CLEARED_ENV = {
     "GOOGLE_APPLICATION_CREDENTIALS",
     "AGY_ACCOUNT",
 }
-_DECIMAL = re.compile(r"(?:0|[1-9][0-9]{0,17})(?:\.[0-9]{1,18})?")
 _KEY = re.compile(rb"[A-Za-z0-9._~+/=-]{1,4096}")
-_PERIOD = re.compile(r"[0-9]{4}-(?:0[1-9]|1[0-2])")
-_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _SESSION = re.compile(r"(?:group|private):[1-9][0-9]{0,19}")
-
-
-class VertexRouteError(RuntimeError):
-    """Fixed-code failure; no response body, key or prompt is carried."""
-
-    code = "gateway_unavailable"
-
-    def __init__(self, message=None):
-        super().__init__(message or self.code)
-        self.code = message or self.code
-
-
-class RouteConfigError(VertexRouteError):
-    code = "gateway_unavailable"
-
-
-class GatewayUnavailable(VertexRouteError):
-    code = "gateway_unavailable"
-
-
-class VertexBudgetExceeded(VertexRouteError):
-    code = "vertex_budget"
-
-
-def root_for(base=None):
-    """Project root.  A runtime base stores state one directory above."""
-    path = Path(base) if base is not None else paths.base()
-    path = path.resolve()
-    return path.parent if path.name == "official_test_runtime" else path
-
-
-def _state_path(base, name):
-    return root_for(base) / "state" / name
 
 
 def _local_directory(value):
@@ -400,212 +371,6 @@ def client_environment(base=None, original=None, *, gateway_directory=None,
     return route.client_environment(original or {})
 
 
-def _pacific_month(now):
-    try:
-        from zoneinfo import ZoneInfo
-        zone = ZoneInfo(TIMEZONE)
-    except Exception:
-        # The gateway resets months authoritatively; this fallback only guards
-        # cache invalidation on hosts without an IANA database.
-        zone = timezone(timedelta(hours=-8))
-    return datetime.fromtimestamp(now, zone).strftime("%Y-%m")
-
-
-def _iso_utc(value, field):
-    if not isinstance(value, str) or not value or len(value) > 64:
-        raise GatewayUnavailable(f"{field}_invalid")
-    try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError as exc:
-        raise GatewayUnavailable(f"{field}_invalid") from exc
-    if parsed.tzinfo is None or parsed.utcoffset() != timedelta(0):
-        raise GatewayUnavailable(f"{field}_invalid")
-    try:
-        return parsed.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
-    except (OverflowError, ValueError) as exc:
-        raise GatewayUnavailable(f"{field}_invalid") from exc
-
-
-def _decimal(value, field, *, zero_ok=True):
-    if not isinstance(value, str) or not _DECIMAL.fullmatch(value):
-        raise GatewayUnavailable(f"{field}_invalid")
-    try:
-        number = Decimal(value)
-    except InvalidOperation as exc:
-        raise GatewayUnavailable(f"{field}_invalid") from exc
-    if not number.is_finite() or number < 0 or (not zero_ok and number == 0):
-        raise GatewayUnavailable(f"{field}_invalid")
-    return number
-
-
-def _money(value):
-    return format(value.quantize(Decimal("0.000000001")), "f")
-
-
-def _monthly_amounts(value, spent, reserved):
-    """A manual gateway explicitly sends null for both cap and remainder."""
-    if "limit_usd" not in value or "remaining_usd" not in value:
-        raise GatewayUnavailable("limit_invalid")
-    if value["limit_usd"] is None and value["remaining_usd"] is None:
-        return None, None
-    limit = _decimal(value["limit_usd"], "limit")
-    if limit != MONTH_LIMIT:
-        raise GatewayUnavailable("limit_not_allowed")
-    remaining = _decimal(value["remaining_usd"], "remaining")
-    if remaining > limit or remaining > max(Decimal(0), limit - spent - reserved) + Decimal("0.000000001"):
-        raise GatewayUnavailable("remaining_invalid")
-    return _money(limit), _money(remaining)
-
-
-def _credit_as_of(value):
-    if not isinstance(value, str) or not value or len(value) > 64:
-        raise GatewayUnavailable("credits_as_of_invalid")
-    _iso_utc(value, "credits_as_of")
-    # Preserve the gateway snapshot's exact observation time.
-    return value
-
-
-def _credit_amount(value, field):
-    _decimal(value, field)
-    return value
-
-
-def _credit_grants(value):
-    if not isinstance(value, list) or len(value) > 64:
-        raise GatewayUnavailable("credits_grants_invalid")
-    grants = []
-    for grant in value:
-        if not isinstance(grant, dict):
-            raise GatewayUnavailable("credits_grants_invalid")
-        name = grant.get("name")
-        status = grant.get("status")
-        expires = grant.get("expires_on")
-        if not isinstance(name, str) or not name.strip() or len(name) > 200:
-            raise GatewayUnavailable("credits_grants_invalid")
-        if not isinstance(status, str) or not status.strip() or len(status) > 64:
-            raise GatewayUnavailable("credits_grants_invalid")
-        if not isinstance(expires, str) or not _DATE.fullmatch(expires):
-            raise GatewayUnavailable("credits_grants_invalid")
-        try:
-            date.fromisoformat(expires)
-        except ValueError as exc:
-            raise GatewayUnavailable("credits_grants_invalid") from exc
-        grants.append({
-            "name": name,
-            "status": status,
-            "remaining_usd": _credit_amount(grant.get("remaining_usd"),
-                                            "credits_grant_remaining"),
-            "expires_on": expires,
-        })
-    return grants
-
-
-def _credits(value):
-    if not isinstance(value, dict):
-        raise GatewayUnavailable("credits_invalid")
-    official = value.get("official_remaining_usd")
-    if official is not None:
-        _credit_amount(official, "official_remaining")
-    source = value.get("source")
-    note = value.get("note")
-    if not isinstance(source, str) or not 0 < len(source) <= 80:
-        raise GatewayUnavailable("credits_invalid")
-    if not isinstance(note, str) or len(note) > 500:
-        raise GatewayUnavailable("credits_invalid")
-    result = {"official_remaining_usd": official, "source": source, "note": note}
-    if value.get("as_of") is not None:
-        result["as_of"] = _credit_as_of(value["as_of"])
-    elif official is not None:
-        # An official amount without its observation time is not auditable.
-        raise GatewayUnavailable("credits_as_of_invalid")
-    if "stale" in value:
-        if type(value["stale"]) is not bool:
-            raise GatewayUnavailable("credits_stale_invalid")
-        result["stale"] = value["stale"]
-    if value.get("grants") is not None:
-        result["grants"] = _credit_grants(value["grants"])
-    return result
-
-
-def validate_budget_payload(value, *, now=None):
-    """Validate one gateway /budget document; any doubt raises (fail closed)."""
-    if not isinstance(value, dict):
-        raise GatewayUnavailable("budget_schema_invalid")
-    if value.get("schema_version") != SCHEMA_VERSION or type(value.get("schema_version")) is not int:
-        raise GatewayUnavailable("budget_schema_invalid")
-    if value.get("project") != PROJECT:
-        raise GatewayUnavailable("project_not_allowed")
-    if value.get("model") not in SUPPORTED_MODELS and not retired_flash(value.get("model")):
-        raise GatewayUnavailable("model_not_allowed")
-    if value.get("currency") != "USD":
-        raise GatewayUnavailable("currency_not_allowed")
-    if value.get("timezone") != TIMEZONE:
-        raise GatewayUnavailable("timezone_not_allowed")
-    period = value.get("period")
-    if not isinstance(period, str) or not _PERIOD.fullmatch(period):
-        raise GatewayUnavailable("period_invalid")
-    now = time.time() if now is None else float(now)
-    if period != _pacific_month(now):
-        raise GatewayUnavailable("period_mismatch")
-    spent = _decimal(value.get("spent_usd"), "spent")
-    reserved = _decimal(value.get("reserved_usd"), "reserved")
-    limit, remaining = _monthly_amounts(value, spent, reserved)
-    if type(value.get("blocked")) is not bool:
-        raise GatewayUnavailable("blocked_invalid")
-    reason = value.get("block_reason")
-    if reason is not None and (not isinstance(reason, str) or len(reason) > 160):
-        raise GatewayUnavailable("block_reason_invalid")
-    blocked = value["blocked"] or (remaining is not None and Decimal(remaining) <= 0)
-    if blocked and not reason:
-        reason = "vertex_budget"
-    if value.get("measurement") != MEASUREMENT:
-        raise GatewayUnavailable("measurement_invalid")
-    price = value.get("price_verified_at")
-    if not isinstance(price, str) or not _DATE.fullmatch(price):
-        raise GatewayUnavailable("price_verified_at_invalid")
-    try:
-        date.fromisoformat(price)
-    except ValueError as exc:
-        raise GatewayUnavailable("price_verified_at_invalid") from exc
-    cap = value.get("official_spend_cap")
-    if not isinstance(cap, dict) or type(cap.get("configured")) is not bool:
-        raise GatewayUnavailable("official_spend_cap_invalid")
-    name = cap.get("name")
-    if name is not None and (not isinstance(name, str) or len(name) > 200):
-        raise GatewayUnavailable("official_spend_cap_invalid")
-    credits = _credits(value.get("credits"))
-    as_of = _iso_utc(value.get("as_of"), "as_of")
-    reset = _iso_utc(value.get("next_reset_at"), "next_reset_at")
-    as_of_dt = datetime.fromisoformat(as_of.replace("Z", "+00:00"))
-    reset_dt = datetime.fromisoformat(reset.replace("Z", "+00:00"))
-    if reset_dt <= as_of_dt:
-        raise GatewayUnavailable("next_reset_at_invalid")
-    if as_of_dt.timestamp() - now > 300 or now - as_of_dt.timestamp() > 300:
-        raise GatewayUnavailable("as_of_stale")
-    if reset_dt.timestamp() < now - 1:
-        raise GatewayUnavailable("next_reset_at_invalid")
-    return {
-        "schema_version": SCHEMA_VERSION,
-        "project": PROJECT,
-        "model": MODEL,
-        "currency": "USD",
-        "period": period,
-        "timezone": TIMEZONE,
-        "limit_usd": limit,
-        "spent_usd": _money(spent),
-        "reserved_usd": _money(reserved),
-        "remaining_usd": remaining,
-        "blocked": bool(blocked),
-        "block_reason": reason,
-        "next_reset_at": reset,
-        "as_of": as_of,
-        "measurement": MEASUREMENT,
-        "price_verified_at": PRICE_VERIFIED_AT,
-        "official_spend_cap": {"configured": cap["configured"], "name": name},
-        "credits": credits,
-    }
-
-
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -645,11 +410,6 @@ _CACHE = {}
 
 def reset_cache():
     _CACHE.clear()
-
-
-def _now_iso(now):
-    return datetime.fromtimestamp(float(now), timezone.utc).isoformat(
-        timespec="seconds").replace("+00:00", "Z")
 
 
 def build_status(route, *, budget=None, now=None, error=None):
@@ -711,148 +471,6 @@ def build_status(route, *, budget=None, now=None, error=None):
         "gateway_as_of": budget["as_of"],
         "as_of": as_of,
     }
-
-
-def atomic_json(path, value):
-    """Atomic write; fixed caller schemas contain no key, prompt or chat."""
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".tmp." + str(os.getpid()))
-    with temporary.open("w", encoding="utf-8", newline="\n") as stream:
-        json.dump(value, stream, ensure_ascii=False, separators=(",", ":"),
-                  allow_nan=False)
-        stream.flush()
-        os.fsync(stream.fileno())
-    os.replace(temporary, path)
-    try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
-
-
-def write_budget_status(route, status, *, now=None):
-    if not route.enabled:
-        return None
-    path = _state_path(route.base, BUDGET_STATE)
-    atomic_json(path, status)
-    return path
-
-
-def _read_json(path, default=None):
-    try:
-        value = json.loads(Path(path).read_text(encoding="utf-8"))
-        return value if isinstance(value, dict) else default
-    except (OSError, ValueError, TypeError):
-        return default
-
-
-def _health(route):
-    from hakimi.models.provider_health import ProviderHealth
-    return ProviderHealth(route.base)
-
-
-def apply_primary_gate(route, reason, now=None):
-    """Pause primary once per state change, recording any prior user pause."""
-    if not route.enabled:
-        return None
-    now = time.time() if now is None else float(now)
-    path = _state_path(route.base, GATE_STATE)
-    current = _read_json(path, {})
-    if current.get("active") and current.get("reason") == reason and current.get("health_known"):
-        # Repeated checks must not write provider health again.
-        return current
-    try:
-        health = _health(route)
-        before = health.snapshot()
-        health_known = True
-    except Exception:
-        health = None
-        health_known = False
-        before = {"primary_paused": False, "user_paused": False, "mode": "unknown",
-                  "signal": "unavailable", "epoch": None}
-    if current.get("active"):
-        after = before
-        changed = False
-        if health_known:
-            try:
-                changed = health.set_primary_gate(True, reason, owner="vertex_route",
-                                                  now=now)
-                after = health.snapshot()
-            except Exception:
-                health_known = False
-        if current.get("reason") == reason and not changed and health_known:
-            return current
-        current.update(reason=reason, updated_at=now, health_known=health_known,
-                       health_epoch=after.get("epoch") if health_known else None,
-                       health_signal=after.get("signal") if health_known else None)
-        if not health_known:
-            current["paused_by_this_feature"] = False
-        atomic_json(path, current)
-        return current
-    previous_user_pause = bool(before.get("user_paused", before.get("primary_paused")))
-    gate = {
-        "schema_version": SCHEMA_VERSION,
-        "active": True,
-        "applied_by": "vertex_route",
-        "reason": reason,
-        "at": now,
-        "as_of": _now_iso(now),
-        "previous_primary_paused": bool(before.get("primary_paused")),
-        "previous_user_pause": previous_user_pause,
-        "previous_mode": before.get("mode"),
-        "previous_signal": before.get("signal"),
-        "previous_epoch": before.get("epoch"),
-        "previous_fast": bool(before.get("fast")),
-        "previous_streak": before.get("streak", 0),
-        "paused_by_this_feature": health_known and not previous_user_pause,
-        "health_known": False,  # Set true only after the durable DB gate succeeds.
-        "restored": False,
-        "restored_at": None,
-    }
-    atomic_json(path, gate)
-    if health_known:
-        try:
-            health.set_primary_gate(True, reason, owner="vertex_route", now=now)
-            after = health.snapshot()
-            gate.update(health_epoch=after.get("epoch"), health_signal=after.get("signal"),
-                        health_known=True)
-        except Exception:
-            gate.update(health_epoch=None, health_signal=None, health_known=False,
-                        paused_by_this_feature=False)
-    else:
-        gate.update(health_epoch=None, health_signal=None, health_known=False)
-    atomic_json(path, gate)
-    return gate
-
-
-def release_primary_gate(route, now=None):
-    """Release only the owned Vertex gate; never clear a user pause or mode."""
-    now = time.time() if now is None else float(now)
-    path = _state_path(route.base, GATE_STATE)
-    gate = _read_json(path, {})
-    if not gate.get("active"):
-        return gate
-    if not route.enabled and gate.get("applied_by") != "vertex_route":
-        return gate
-    health_known = False
-    released = False
-    after = {}
-    try:
-        health = _health(route)
-        health.set_primary_gate(False, owner="vertex_route", now=now)
-        after = health.snapshot()
-        health_known = True
-        released = not bool(after.get("vertex_gate_active"))
-    except Exception:
-        health_known = False
-        released = False
-    gate.update(active=not released, restored=released,
-                restored_at=now if released else None, updated_at=now,
-                health_known=health_known,
-                health_epoch=after.get("epoch") if health_known else None,
-                health_signal=after.get("signal") if health_known else None)
-    atomic_json(path, gate)
-    return gate
 
 
 def check(base=None, *, route=None, gateway_directory=None, now=None,

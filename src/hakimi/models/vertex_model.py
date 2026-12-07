@@ -1,15 +1,9 @@
 """Resolve retired Flash model preferences before selecting an inference model."""
+from hakimi.core.retired_models import _RETIRED_FLASH, retired_flash  # noqa: F401
+
 HYDROGEN = 'gemini-4-hydrogen'
 QQ_REPLY_WAIT_FACTOR = 1.5
 HYDROGEN_LOW = 'gemini-4-hydrogen-low'
-_RETIRED_FLASH = 'gemini-3.8-flash'
-
-
-def retired_flash(model):
-    if not isinstance(model, str):
-        return False
-    name = model.strip().rsplit('/', 1)[-1].lower()
-    return name == _RETIRED_FLASH or name.startswith(_RETIRED_FLASH + '-')
 
 
 def native_model(model):

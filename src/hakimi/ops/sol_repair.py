@@ -9,7 +9,7 @@ from hakimi.features.codex_help_runner import run_codex_structured
 
 MODEL='gpt-6.1-sol'
 ALLOWED=('official_transport.py','official_routes.py','official_api.py','official_base.py','official_files.py','official_lane.py','delivery_guard.py',
-         'cloud_service.py','vertex_session.py','scoped_session.py','provider_health.py')
+         'cloud_service.py','vertex_session.py','vertex_turn.py','scoped_session.py','provider_health.py')
 SCHEMA={'type':'object','additionalProperties':False,'properties':{
     'status':{'type':'string','enum':['patch','report']},'summary':{'type':'string','maxLength':500},
     'edits':{'type':'array','maxItems':4,'items':{'type':'object','additionalProperties':False,'properties':{
@@ -140,7 +140,7 @@ def run_cycle(root,faults,evidence,now,*,budget,check,runner=None):
     try:receipt=budget.reserve('health',now,estimate=32000)
     except BudgetExhausted:return finish({'status':'budget','summary':'Sol自动修复已达到当前共用额度。','model_called':False})
     state.update(calls=state.get('calls',0)+1,last_attempt=now);write(path,state)
-    wanted=['official_transport.py','official_files.py','delivery_guard.py'] if any('delivery' in f for f in faults) else ['cloud_service.py','vertex_session.py','official_lane.py']
+    wanted=['official_transport.py','official_files.py','delivery_guard.py'] if any('delivery' in f for f in faults) else ['cloud_service.py','vertex_session.py','vertex_turn.py','official_lane.py']
     wanted=[frame['file'] for frame in evidence.get('frames',[]) if frame.get('file') in ALLOWED]+wanted
     sources={}
     for name in dict.fromkeys(wanted):

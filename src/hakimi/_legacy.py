@@ -179,6 +179,7 @@ MODULE_ALIASES.update({f"hakimi.{old}": f"hakimi.{new}" for old, new in {
     "memory.impression_events": "curation.impression_events",
     "memory.review_runtime": "curation.review_runtime",
     "memory.personal_review": "curation.personal_review",
+    "memory.review_backfill": "curation.review_backfill",
     "persona.catalog": "setup.persona_catalog",
 }.items()})
 

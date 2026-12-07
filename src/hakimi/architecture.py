@@ -47,7 +47,7 @@ LAYERS = (
           ("bridge", "transport", "curation", "features")),
     Layer("entry", "入口与运维", "服务入口、巡查修复、信息面板、设置面板、命令行",
           ("ops", "console", "setup", "hakimi.config", "hakimi.modules", "hakimi.__main__",
-           "hakimi.architecture", "hakimi.tools.qq_cli")),
+           "hakimi.architecture", "hakimi.tools.qq_cli", "hakimi.tools.qq_cli_calls")),
 )
 
 # (importer, imported): why the upward import exists.  Remove an entry when its import goes away.
@@ -68,7 +68,7 @@ EXCEPTIONS = {
         "工具调用前核对当前轮次令牌",
     ("hakimi.tools.bilibili_video", "hakimi.models.fallback_media"):
         "复用备用通道的图片压缩",
-    ("hakimi.prompt.prompt_context", "hakimi.features.diary_store"):
+    ("hakimi.prompt.turn_context", "hakimi.features.diary_store"):
         "把日记目录放进提示词",
     ("hakimi.models.carbon_timing", "hakimi.bridge.delivery_guard"):
         "Carbon 计时读取发送守卫的默认策略",
@@ -78,8 +78,6 @@ EXCEPTIONS = {
         "模型试用通过轮次协调器提交",
     ("hakimi.models.vertex_session", "hakimi.bridge.turn_coordinator"):
         "主模型会话通过轮次协调器提交回复",
-    ("hakimi.models.vertex_session", "hakimi.tools.qq_cli"):
-        "复用 qq_cli 的图片校验",
     ("hakimi.models.fallback_commit", "hakimi.features.diary_store"):
         "备用通道提交日记导出请求",
     ("hakimi.models.fallback_runner", "hakimi.features.diary_store"):

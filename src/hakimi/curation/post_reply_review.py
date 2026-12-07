@@ -8,8 +8,8 @@ import json
 from pathlib import Path
 import time
 
-from hakimi.memory import relationship_events, review_audit, review_backfill, review_recovery
-from hakimi.curation import impression_events
+from hakimi.memory import relationship_events, review_audit, review_recovery
+from hakimi.curation import impression_events, review_backfill
 
 
 def initialize(db):
@@ -279,7 +279,7 @@ def tick(base, now=None, *, runner=None, backfill=None):
             db.execute("UPDATE reply_review_windows SET status='processing',updated_at=? WHERE id=?", (now,window['id']))
         packet = packets(db,window)
         if backfill and (not packet['messages'] or not packet['sent_replies']):
-            from hakimi.ops.recover_reviews import restore_window
+            from hakimi.curation.review_restore import restore_window
             restored = restore_window(db,base,window)
             if restored:
                 window.update(restored)

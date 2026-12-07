@@ -210,7 +210,9 @@ def diagnostic(faults):
                     '-u', 'hakimi-help', '-n', '30', '--no-pager', '-o', 'cat']).stdout[-24000:]
         evidence['log_indicators'] = [word for word in ('traceback', 'timeout', 'connection refused',
                                         'database is locked', 'disk full', 'quota', 'schema', 'authentication') if word in logs.lower()]
-        allowed = {'cloud_service.py', 'official_lane.py', 'official_transport.py', 'official_routes.py', 'official_api.py', 'turn_coordinator.py', 'fallback_supervisor.py', 'fallback_commit.py', 'fallback_prompt.py', 'fallback_runner.py', 'bridge_daemon.py', 'delivery_guard.py'}
+        allowed = {'cloud_service.py', 'official_lane.py', 'official_transport.py', 'official_routes.py', 'official_api.py', 'turn_coordinator.py', 'fallback_supervisor.py', 'fallback_commit.py', 'fallback_prompt.py', 'fallback_runner.py', 'bridge_daemon.py', 'delivery_guard.py',
+                   # Split out of turn_coordinator.py and bridge_daemon.py.
+                   'turn_schema.py', 'turn_sources.py', 'turn_quotas.py', 'turn_publishing.py', 'turn_claims.py', 'turn_owner_activity.py', 'turn_commit.py', 'daemon_onebot.py', 'daemon_engine.py', 'daemon_engine_attention.py', 'daemon_directed.py', 'daemon_dispatch.py', 'daemon_ingress.py', 'daemon_proactive.py', 'daemon_upkeep.py'}
         frames = re.findall(r'File "[^"\n]*[/\\]([a-z_]+\.py)", line (\d{1,6})', logs)
         evidence['frames'] = [{'file': name, 'line': int(line)} for name, line in frames if name in allowed][-4:]
         evidence['exceptions'] = sorted(set(re.findall(r'(?m)^\s*(?:[a-zA-Z_][\w]*\.)?([A-Za-z]+(?:Error|Exception|Timeout))(?::|\s*$)', logs)))[:8]

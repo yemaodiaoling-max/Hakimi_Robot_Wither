@@ -297,7 +297,9 @@ def run_codex_structured(prompt, base, schema, *, model="gpt-6.1-terra", timeout
 def fault_sources(brief, base):
     """Only explicit source files, never logs, business state, settings or paths from chat."""
     allowed = {"fallback_runner.py", "fallback_supervisor.py", "bridge_daemon.py", "official_lane.py",
-               "official_transport.py", "official_routes.py", "official_api.py", "official_test.py", "fallback_commit.py", "fallback_prompt.py", "turn_coordinator.py", "delivery_guard.py"}
+               "official_transport.py", "official_routes.py", "official_api.py", "official_test.py", "fallback_commit.py", "fallback_prompt.py", "turn_coordinator.py", "delivery_guard.py",
+               # Split out of turn_coordinator.py and bridge_daemon.py.
+               "turn_schema.py", "turn_sources.py", "turn_quotas.py", "turn_publishing.py", "turn_claims.py", "turn_owner_activity.py", "turn_commit.py", "daemon_onebot.py", "daemon_engine.py", "daemon_engine_attention.py", "daemon_directed.py", "daemon_dispatch.py", "daemon_ingress.py", "daemon_proactive.py", "daemon_upkeep.py"}
     snippets = []
     for frame in brief.get("frames", [])[-4:]:
         name, line = frame.get("file"), frame.get("line")

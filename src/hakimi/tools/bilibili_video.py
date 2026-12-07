@@ -418,6 +418,15 @@ class VideoError(RuntimeError):
     pass
 
 
+def companion_settings(base=ROOT):
+    """(companion watcher config path, companion source dir) for this instance."""
+    root = Path(base).resolve()
+    root = root.parent if root.name == "official_test_runtime" else root
+    settings = read_json_cached(root/"video_tools_config.json", {})
+    return (settings.get("companion_config", "/opt/hakimi/bili_companion/deploy/watcher.json"),
+            settings.get("companion_source", "/opt/hakimi/bili_companion/src"))
+
+
 def prepare(payload, base=ROOT, *, timeout_seconds=180, is_active=None, source=None, owner=None):
     """Program delegation to the companion's actual A/V viewing, never another QQ model."""
     from hakimi.chat.turn_text import network_allowed
@@ -427,25 +436,22 @@ def prepare(payload, base=ROOT, *, timeout_seconds=180, is_active=None, source=N
     if not url:
         return None
     if deadline-time.monotonic() < 2:
-        return {"url":url,"error":"QQ_VIDEO_TIMEOUT"}
+        return _diagnosed({"url":url,"error":"QQ_VIDEO_TIMEOUT"},'deadline_before_start')
     if is_active is not None and not is_active():
-        return {"url":url,"error":"TURN_ALREADY_TAKEN_OVER"}
+        return _diagnosed({"url":url,"error":"TURN_ALREADY_TAKEN_OVER"},'takeover')
     try:
         url = _resolve_qq_share(url,timeout=min(6,max(.1,deadline-time.monotonic()-1)))
     except VideoError as exc:
-        return {"url":url,"error":"QQ_VIDEO_TIMEOUT" if time.monotonic() >= deadline else str(exc)}
-    root = Path(base).resolve()
-    root = root.parent if root.name == "official_test_runtime" else root
-    settings = read_json_cached(root/"video_tools_config.json", {})
-    config = settings.get("companion_config", "/opt/hakimi/bili_companion/deploy/watcher.json")
-    companion_source = settings.get("companion_source", "/opt/hakimi/bili_companion/src")
+        return _diagnosed({"url":url,"error":"QQ_VIDEO_TIMEOUT" if time.monotonic() >= deadline else str(exc)},
+                          'share_resolve')
+    config, companion_source = companion_settings(base)
     feedback = feedback_input(payload, source)
     identity = json.dumps([FEEDBACK_REVISION,payload["session_key"],str(source.get("message_id") or ""),
         str(payload.get("trigger_id") or payload.get("message_id") or payload.get("turn_id") or ""),url,feedback],ensure_ascii=False)
     request_id = hashlib.sha256(identity.encode()).hexdigest()
     timeout = deadline-time.monotonic()
     if timeout < 2:
-        return {"url":url,"error":"QQ_VIDEO_TIMEOUT"}
+        return _diagnosed({"url":url,"error":"QQ_VIDEO_TIMEOUT"},'deadline_before_start',request_id)
     command = [sys.executable,"-m","bili_companion.runtime.qq_request","--config",str(config),
                "--request-id",request_id,"--url",url,"--timeout",str(max(1,timeout-1)), '--feedback-stdin']
     child_env = dict(os.environ)
@@ -462,7 +468,37 @@ def prepare(payload, base=ROOT, *, timeout_seconds=180, is_active=None, source=N
         return report
 
 
+def _diagnosed(report, stage=None, request_id=None, source=None, **extra):
+    """Attach bounded out-of-band ``_diagnostics`` (log only, never model-visible).
+
+    ``stage`` names where prepare failed; the companion's own optional top-level
+    ``diagnostics`` (stage, http_status, provider_code, account, profile, failovers,
+    model_request_ids) is passed through, its stage kept as ``companion_stage``.
+    """
+    try:
+        from hakimi.core.tool_log import clean_diagnostics
+        merged = {}
+        if stage:
+            merged['stage'] = stage
+        if request_id:
+            merged['request'] = request_id[:12]
+        merged.update(extra)
+        companion = source.get('diagnostics') if isinstance(source, dict) else None
+        if isinstance(companion, dict):
+            for key, value in companion.items():
+                if key == 'stage' and stage:
+                    key = 'companion_stage'
+                merged.setdefault(key, value)
+        cleaned = clean_diagnostics(merged)
+        if cleaned and isinstance(report, dict):
+            report['_diagnostics'] = cleaned
+    except Exception:  # Diagnostics never change the viewing result.
+        pass
+    return report
+
+
 def _view_process(command, options, feedback, timeout, is_active, config, request_id, url):
+    stage, extra, stdout = 'spawn', {}, b''
     try:
         process = subprocess.Popen(command,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,**options)
         try:
@@ -487,20 +523,45 @@ def _view_process(command, options, feedback, timeout, is_active, config, reques
             if not isinstance(partial,dict) or not partial.get('coverage'):
                 partial = _saved_viewing_result(config,request_id)
             if not partial:
-                return {"url":url,"request_id":request_id,"error":"QQ_VIDEO_TIMEOUT"}
+                return _diagnosed({"url":url,"request_id":request_id,"error":"QQ_VIDEO_TIMEOUT"},'timeout',request_id)
             if is_active is not None and not is_active():
-                return {"url":url,"request_id":request_id,"error":"TURN_ALREADY_TAKEN_OVER"}
-            return partial
-        if process.returncode or len(stdout)>1024*1024:
+                return _diagnosed({"url":url,"request_id":request_id,"error":"TURN_ALREADY_TAKEN_OVER"},
+                                  'takeover',request_id,partial)
+            return _diagnosed(partial,'timeout_partial',request_id,partial,**_result_codes(partial))
+        if process.returncode:
+            stage, extra = 'nonzero_exit', {'exit_code': process.returncode}
             raise ValueError("companion_failure")
+        if len(stdout)>1024*1024:
+            stage = 'oversize_stdout'
+            raise ValueError("companion_failure")
+        stage = 'invalid_result'
         report = json.loads(stdout)
         if not isinstance(report,dict):
             raise ValueError("companion_invalid_result")
         if is_active is not None and not is_active():
-            return {"url":url,"request_id":request_id,"error":"TURN_ALREADY_TAKEN_OVER"}
-        return report
+            return _diagnosed({"url":url,"request_id":request_id,"error":"TURN_ALREADY_TAKEN_OVER"},
+                              'takeover',request_id,report)
+        return _diagnosed(report,None,request_id,report,**_result_codes(report))
     except (OSError,ValueError):
-        return {"url":url,"request_id":request_id,"error":"QQ_VIDEO_SERVICE_UNAVAILABLE"}
+        return _diagnosed({"url":url,"request_id":request_id,"error":"QQ_VIDEO_SERVICE_UNAVAILABLE"},
+                          stage,request_id,_companion_json(stdout) if stage == 'nonzero_exit' else None,**extra)
+
+
+def _result_codes(report):
+    """Status codes already in the viewing result, so a failure is visible even without companion diagnostics."""
+    feedback = report.get('feedback') if isinstance(report.get('feedback'), dict) else {}
+    codes = dict(status=report.get('status'), error=report.get('error'), feedback_status=feedback.get('status'),
+                 feedback_error=feedback.get('error'), feedback_model=feedback.get('model'))
+    return {key: value for key, value in codes.items() if isinstance(value, str) and value}
+
+
+def _companion_json(stdout):
+    """The companion's result printed before a nonzero exit, for its diagnostics only."""
+    try:
+        value = json.loads(stdout) if stdout and len(stdout) <= 1024*1024 else None
+    except (ValueError, TypeError):
+        return None
+    return value if isinstance(value, dict) else None
 
 
 def _saved_viewing_result(config,request_id):

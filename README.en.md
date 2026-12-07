@@ -16,7 +16,7 @@ A cat-like AI companion that lives in your QQ groups, on Bilibili, and on your W
 
 ## Contents
 
-- [Modules](#modules) · [Architecture](#architecture) · [Single-API Default and Independent Auxiliaries](#single-api-default-and-independent-auxiliaries) · [Features](#features)
+- [Modules](#modules) · [Architecture](#architecture) · [Code map](#code-map-which-files-a-message-passes-through) · [When something goes wrong](#when-something-goes-wrong) · [Single-API Default and Independent Auxiliaries](#single-api-default-and-independent-auxiliaries) · [Features](#features)
 - [Quick start (Linux server)](#quick-start-linux-server) · [Desktop pet (Windows)](#desktop-pet-windows)
 - [Persona and identity](#persona-and-identity) · [Commands](#commands) · [Updating](#updating)
 - [Data and privacy](#data-and-privacy) · [Development and tests](#development-and-tests) · [Documentation](#documentation) · [License](#license)
@@ -65,7 +65,36 @@ One required **memory core** plus three optional modules, in any combination: in
 
 ![Seven-layer package layout: hakimi goes from L0 foundation to L6 entry and ops; imports only point to lower layers](docs/assets/layers.en.svg)
 
-The main package `hakimi` (`src/hakimi/`) has seven layers and a lower layer never imports a higher one; `hakimi arch --check` and `tests/test_architecture.py` enforce this statically, with the few exceptions listed one by one with their reasons. See [docs/architecture.md](docs/architecture.md) (Chinese) for where each behaviour lives. The video companion lives alongside it in `bili_companion/`, and the Windows desktop pet in `desktop_pet/` (with the root compatibility entry `desktop_pet_agent.py`).
+The main package `hakimi` (`src/hakimi/`) has seven layers and a lower layer never imports a higher one. `hakimi arch --check` and `tests/test_architecture.py` enforce this statically, and there are currently **no upward imports at all**; the few cross-layer calls (such as the model session committing its reply through the turn coordinator) are listed one by one with their reasons in `architecture.py`, and that list only shrinks. The video companion lives alongside it in `bili_companion/`, and the Windows desktop pet in `desktop_pet/` (with the root compatibility entry `desktop_pet_agent.py`).
+
+### Code map: which files a message passes through
+
+![Code map: the source files one QQ message passes through in the worker (I/O) and agent (reply) processes, which hand over through the turn state](docs/assets/code-map.en.svg)
+
+On the server the QQ bot is two processes: the **worker** receives messages, decides, queues and delivers replies; the **agent** claims turns, builds the prompt and runs the model and tools. They never call each other directly. They hand over through the turn coordinator (`bridge/turn_coordinator.py`) in `turn_state.json`: the worker publishes a turn, the agent claims it and commits a reply, and the worker delivers it.
+
+Each source file does one job and is named after it; a single file is normally under 30 KB:
+
+| To change | Open |
+|---|---|
+| Incoming messages, images, delivery receipts | `transport/official_lane.py` (worker main loop), `official_transport.py` (official QQ), `onebot_websocket.py` (OneBot) |
+| Whether to reply, follow-up merging, cold-group topics | `bridge/daemon_ingress.py` (ingress), `daemon_directed.py` (@ and DMs), `conversation_scheduler.py` and `scheduler_*.py` (scoring, windows), `daemon_proactive.py` (cold groups) |
+| Queueing, claiming, committing, per-user limits | `bridge/turn_publishing.py`, `turn_claims.py`, `turn_commit.py`, `turn_quotas.py`, the parts of `TurnCoordinator` |
+| Prompt content | `prompt/prompt_context.py` (assembly), `turn_context.py` (per-turn context), `turn_guidance.py` (style and situation notes), `context_memory.py` (memory and style examples) |
+| Which model replies, which tools it gets | `models/turn_decision.py` (decision model, passed into the prompt layer by `ops/cloud_service.py`), `models/reply_lanes.py`, `models/vertex_route.py` |
+| The model turn and tool loop | `models/vertex_turn.py` (requests, retries, tool loop), `vertex_session.py` (running a single tool), `vertex_declarations.py` (tool declarations) |
+| The tools themselves | `tools/qq_cli_calls.py` (dispatch), `bilibili_video.py` (Bilibili watching), `image_validation.py` (image checks) and more |
+| Post-reply curation, impressions, affinity | `curation/impression_events.py`, `impression_scoring.py`, `review_backfill.py` |
+| Video bot | `bili_companion/runtime/watcher.py` and `watcher_*.py` (main loop), `cognition/live.py` and `live_*.py` (observing, deciding), `runtime/qq_request.py` (watching for QQ) |
+
+[docs/architecture.md](docs/architecture.md) (Chinese) has the full feature-to-source table, each layer's duties and the notes on the file splits.
+
+### When something goes wrong
+
+- **One command for a whole turn**: `hakimi trace --at "2026-12-06 18:48" --tz UTC` lines up I/O, scheduling, model requests, gateway receipts, every tool call and the video bot's requests on one timeline; `--trigger <ID>` narrows it to one turn. It prints metadata only (times, states, error codes), never chat text.
+- **Every tool call is logged**: each tool call the model makes writes one line to `state/tool_calls.jsonl` (tool, outcome, error code, time, lane and model). Tools can attach log-only diagnostics the model never sees, e.g. which account, step and provider error code made a video summary fail.
+- **Accounts behind each profile**: in `bili_companion/`, `PYTHONPATH=src python -m bili_companion.runtime.profiles --config <watcher.json>` lists each video-bot model profile with its account fingerprint, models and uses, and flags profiles whose name hides what they are used for.
+- [docs/diagnostics.md](docs/diagnostics.md) (Chinese) maps every state file and says which folder is production.
 
 ## Single-API Default and Independent Auxiliaries
 
@@ -194,6 +223,7 @@ Restart the affected services afterwards (`systemctl --user restart 'hakimi-*'`)
 hakimi modules                 # installed / enabled modules (including aux_config.json ops gating)
 hakimi arch                    # print the seven-layer package layout and module sizes
 hakimi arch --check            # statically verify downward-only import direction
+hakimi trace --at "YYYY-MM-DD HH:MM" --tz UTC   # one turn around that time as a timeline (metadata only)
 hakimi setup status            # what is configured (keys are never shown)
 hakimi gateway status          # gateway: upstream, model mapping, requests and estimated cost this month
 hakimi gateway models          # models available to the upstream key
@@ -238,7 +268,8 @@ cd bili_companion && PYTHONPATH=src python -m unittest discover -s tests
 The documents are written in Chinese.
 
 - [Modules](docs/modules.md): what each module installs, which services it starts and how they share memory
-- [Architecture](docs/architecture.md): seven-layer layout, import rules and code-vs-data separation; the README diagrams are generated by `docs/assets/diagrams.py`
+- [Architecture](docs/architecture.md): seven-layer layout, import rules, feature-to-source table, file splits and code-vs-data separation; the README diagrams are generated by `docs/assets/diagrams.py`
+- [Diagnostics](docs/diagnostics.md): what each state file records and how to use `hakimi trace`
 - [Model gateway](docs/gateway.md): model mapping, unit prices and monthly cap, proxy, compatible endpoints
 - [Configuration](docs/configuration.md) · [Features](docs/features.md) · [Web search routing](docs/search-routing.md)
 - [Memory & Bilibili bridge](docs/memory_operation.md) · [Diary](docs/diary_operation.md) · [Math rendering](docs/math_tool.md) · [Bilibili video observation](docs/bilibili_video_operation.md) · [Fallback model](docs/fallback_operation.md) · [Voice](docs/voice.md)

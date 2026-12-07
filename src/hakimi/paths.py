@@ -73,9 +73,13 @@ def source_file(name):
     from hakimi._legacy import LEGACY
     stem = name[:-3] if name.endswith(".py") else name
     dotted = LEGACY.get(stem)
-    if dotted is None:
+    if dotted is not None:
+        return PACKAGE_DIR.joinpath(*dotted.split(".")[1:]).with_suffix(".py")
+    if not stem.isidentifier():
         return None
-    return PACKAGE_DIR.joinpath(*dotted.split(".")[1:]).with_suffix(".py")
+    # Modules split out after the flat layout (``turn_claims.py``): one package file of that name.
+    found = [path for path in PACKAGE_DIR.glob(f"*/{stem}.py") if path.is_file()]
+    return found[0] if len(found) == 1 else None
 
 
 def install_dir():

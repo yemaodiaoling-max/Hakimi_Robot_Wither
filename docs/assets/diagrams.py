@@ -70,7 +70,7 @@ class Svg:
                  f'stroke-width="{stroke_width}"{dash}/>')
 
     def box(self, x, y, w, h, title, lines=(), theme="gray", tag=None, title_size=15, line_size=12.5,
-            center=False):
+            center=False, mono_lines=False):
         """A rounded box: bold title, optional monospace tag on the right, then body lines."""
         self.rect(x, y, w, h, theme)
         _, _, accent = THEMES[theme]
@@ -87,7 +87,7 @@ class Svg:
             if center:
                 self.text(x + w / 2, y + 50 + i * 20, line, line_size, SUB, anchor="middle", max_width=inner)
             else:
-                self.text(x + pad, y + 50 + i * 20, line, line_size, SUB, max_width=inner)
+                self.text(x + pad, y + 50 + i * 20, line, line_size, SUB, max_width=inner, mono=mono_lines)
 
     def chip(self, x, y, s, theme="gray", size=12, mono=True):
         w = text_width(s, size, mono) + 16
@@ -177,6 +177,22 @@ T = {
         ],
         "v_watch": "看完 / 下播", "v_tidy": "整理", "v_sync": "校验后同步", "v_back": "兴趣线索",
         "v_in": "B 站推荐流 · 直播流", "v_next": "下一段",
+        "code_label": "代码地图：一条 QQ 消息在 worker（收发）和 agent（回复）两个进程里依次经过的源码文件，两者通过轮次状态交接",
+        "code_worker": "hakimi-worker 进程：收消息、排队、把回复发出去",
+        "code_agent": "hakimi-agent 进程：领取轮次、组装提示词、跑模型回合",
+        "code": [
+            ("收消息", "transport/", ["official_lane.py", "official_transport.py", "onebot_websocket.py"]),
+            ("入站与判断", "bridge/", ["daemon_ingress.py", "daemon_directed.py", "conversation_scheduler.py"]),
+            ("排队", "bridge/", ["daemon_dispatch.py", "turn_publishing.py", "turn_quotas.py"]),
+            ("发送", "bridge/", ["turn_commit.py", "delivery_guard.py", "official_transport.py"]),
+            ("领取轮次", None, ["ops/cloud_service.py", "bridge/turn_claims.py", "models/turn_decision.py"]),
+            ("组装提示词", "prompt/", ["prompt_context.py", "turn_context.py", "turn_guidance.py"]),
+            ("模型回合", "models/", ["vertex_session.py", "vertex_turn.py", "vertex_declarations.py"]),
+            ("工具", "tools/", ["qq_cli_calls.py", "bilibili_video.py", "image_validation.py"]),
+        ],
+        "c_in": "QQ 消息", "c_state": "轮次状态\nturn_state.json", "c_send": "reply.send\n提交回复",
+        "c_out": "发回 QQ",
+        "c_diag": "排查：每次工具调用写一行 state/tool_calls.jsonl；hakimi trace --at 时间 把收发、模型、工具和视频请求串成一条时间线",
     },
     "en": {
         "overview_label": "System overview: the QQ bot, video bot and desktop pet share one memory core; every model request leaves through the local gateway",
@@ -230,6 +246,22 @@ T = {
         ],
         "v_watch": "done / offline", "v_tidy": "digest", "v_sync": "sync", "v_back": "interest cues",
         "v_in": "recommendations · live stream", "v_next": "next chunk",
+        "code_label": "Code map: the source files one QQ message passes through in the worker (I/O) and agent (reply) processes, which hand over through the turn state",
+        "code_worker": "hakimi-worker process: receive, queue, deliver the reply",
+        "code_agent": "hakimi-agent process: claim the turn, build the prompt, run the model",
+        "code": [
+            ("Receive", "transport/", ["official_lane.py", "official_transport.py", "onebot_websocket.py"]),
+            ("Ingress", "bridge/", ["daemon_ingress.py", "daemon_directed.py", "conversation_scheduler.py"]),
+            ("Queue", "bridge/", ["daemon_dispatch.py", "turn_publishing.py", "turn_quotas.py"]),
+            ("Deliver", "bridge/", ["turn_commit.py", "delivery_guard.py", "official_transport.py"]),
+            ("Claim", None, ["ops/cloud_service.py", "bridge/turn_claims.py", "models/turn_decision.py"]),
+            ("Prompt", "prompt/", ["prompt_context.py", "turn_context.py", "turn_guidance.py"]),
+            ("Model turn", "models/", ["vertex_session.py", "vertex_turn.py", "vertex_declarations.py"]),
+            ("Tools", "tools/", ["qq_cli_calls.py", "bilibili_video.py", "image_validation.py"]),
+        ],
+        "c_in": "QQ message", "c_state": "turn state\nturn_state.json", "c_send": "reply.send\ncommit",
+        "c_out": "back to QQ",
+        "c_diag": "Diagnosis: one line per tool call in state/tool_calls.jsonl; hakimi trace --at TIME joins I/O, model, tool and video calls into one timeline",
     },
 }
 
@@ -349,9 +381,39 @@ def video(lang):
     return s.save()
 
 
+def code_map(lang):
+    """Where one QQ turn runs in the code: the worker row, the agent row, and the hand-overs."""
+    t = T[lang]
+    xs, w, h, y1, y2 = [30, 270, 510, 750], 210, 116, 60, 270
+    s = Svg(f"code-map.{lang}", 990, 456, t["code_label"])
+    s.text(xs[1], 48, t["code_worker"], 12, MUTED, max_width=420)
+    s.text(xs[1], 256, t["code_agent"], 12, MUTED, max_width=420)
+    themes = ["qq", "qq", "qq", "qq", "gray", "core", "gate", "pet"]
+    for i, (title, tag, lines) in enumerate(t["code"]):
+        x, y = xs[i % 4], (y1 if i < 4 else y2)
+        s.box(x, y, w, h, title, lines, themes[i], tag=tag, line_size=11, mono_lines=True)
+    mid = [x + w / 2 for x in xs]
+    s.arrow([(mid[0], 18), (mid[0], y1 - 2)])
+    s.text(mid[0] + 12, 30, t["c_in"], 12, SUB)
+    s.arrow([(mid[3], y1), (mid[3], 20)])
+    s.text(mid[3] - 12, 30, t["c_out"], 12, SUB, anchor="end")
+    for a in (0, 1):
+        s.arrow([(xs[a] + w, y1 + h / 2), (xs[a + 1] - 2, y1 + h / 2)])
+    for a in (0, 1, 2):
+        s.arrow([(xs[a] + w, y2 + h / 2), (xs[a + 1] - 2, y2 + h / 2)])
+    # Queue -> Claim goes through the shared turn state; Tools -> Deliver is the reply commit.
+    s.arrow([(mid[2], y1 + h), (mid[2], 222), (mid[0], 222), (mid[0], y2 - 2)], dashed=True)
+    s.arrow([(mid[3], y2), (mid[3], y1 + h + 2)])
+    s.text((mid[0] + mid[2]) / 2, 214, t["c_state"].replace("\n", " · "), 11.5, SUB, anchor="middle", halo=True)
+    for i, part in enumerate(t["c_send"].split("\n")):
+        s.text(mid[3] + 10, 222 + i * 16, part, 11.5, SUB, halo=True)
+    s.text(30, 426, t["c_diag"], 11.5, MUTED, max_width=930)
+    return s.save()
+
+
 if __name__ == "__main__":
     for lang in T:
-        for draw in (overview, turn, layers, video):
+        for draw in (overview, turn, layers, video, code_map):
             print(draw(lang).name)
     if TOO_WIDE:
         raise SystemExit("\n".join(TOO_WIDE))

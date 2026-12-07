@@ -297,7 +297,7 @@ class QQVideoRequestTests(unittest.TestCase):
     def test_legacy_failure_with_real_model_call_is_never_replayed(self):
         self.legacy_format_failure()
         with self.database.connect(write=True) as db:
-            db.execute("INSERT INTO qq_model_calls VALUES ('attempt',?,'model','observer','observe','failed',1,2,'error',NULL,NULL)",(self.identity,))
+            db.execute("INSERT INTO qq_model_calls (id,owner,model,role,purpose,state,started,finished,error_code,http_status,provider_code) VALUES ('attempt',?,'model','observer','observe','failed',1,2,'error',NULL,NULL)",(self.identity,))
         with patch.object(self.platform,'resolve_video') as resolve:
             result=self.service.view(self.identity,self.url)
         self.assertTrue(result['cached'])
@@ -357,7 +357,7 @@ class QQVideoRequestTests(unittest.TestCase):
         with self.database.connect(write=True) as db:
             db.execute("INSERT INTO qq_requests VALUES (?,?,'running',?,?,NULL)",
                        (self.identity,digest,1799999700,1799999700))
-            db.execute("INSERT INTO qq_model_calls VALUES ('attempt',?,'model','observer','observe','started',1,NULL,NULL,NULL,NULL)",(self.identity,))
+            db.execute("INSERT INTO qq_model_calls (id,owner,model,role,purpose,state,started,finished,error_code,http_status,provider_code) VALUES ('attempt',?,'model','observer','observe','started',1,NULL,NULL,NULL,NULL)",(self.identity,))
         with patch.object(self.platform,'resolve_video') as resolve:
             self.assertEqual(self.service.view(self.identity,self.url)['error'],'QQ_VIDEO_REQUEST_INTERRUPTED')
         resolve.assert_not_called()

@@ -14,7 +14,7 @@
 
 ## 目录
 
-- [模块](#模块) · [架构](#架构) · [单 API 开箱与独立模块开关](#单-api-开箱与独立模块开关) · [功能一览](#功能一览)
+- [模块](#模块) · [架构](#架构) · [代码地图](#代码地图一条消息经过哪些文件) · [出了问题怎么查](#出了问题怎么查) · [单 API 开箱与独立模块开关](#单-api-开箱与独立模块开关) · [功能一览](#功能一览)
 - [快速开始（Linux 服务器）](#快速开始linux-服务器) · [桌宠（Windows）](#桌宠windows)
 - [自定义人设与身份](#自定义人设与身份) · [常用命令](#常用命令) · [更新](#更新)
 - [数据与隐私](#数据与隐私) · [开发与测试](#开发与测试) · [文档](#文档) · [许可](#许可)
@@ -63,7 +63,36 @@
 
 ![七层代码结构：hakimi 包从 L0 基础到 L6 入口与运维，import 只能指向更低的层](docs/assets/layers.zh.svg)
 
-主包 `hakimi`（`src/hakimi/`）分为七层，下层不能 import 上层；`hakimi arch --check` 和 `tests/test_architecture.py` 会做静态检查，少数例外逐条写明理由。按功能找源码、各层详细职责见 [架构说明](docs/architecture.md)。视频机器人位于同仓库 `bili_companion/`，Windows 桌宠位于 `desktop_pet/`（根目录 `desktop_pet_agent.py` 为兼容入口）。
+主包 `hakimi`（`src/hakimi/`）分为七层，下层不能 import 上层。`hakimi arch --check` 和 `tests/test_architecture.py` 会做静态检查，目前**没有任何向上依赖**；少数同层以外的调用（如模型会话通过轮次协调器提交回复）在 `architecture.py` 里逐条写明理由，只减不增。视频机器人位于同仓库 `bili_companion/`，Windows 桌宠位于 `desktop_pet/`（根目录 `desktop_pet_agent.py` 为兼容入口）。
+
+### 代码地图：一条消息经过哪些文件
+
+![代码地图：一条 QQ 消息在 worker（收发）和 agent（回复）两个进程里依次经过的源码文件，两者通过轮次状态交接](docs/assets/code-map.zh.svg)
+
+QQ 机器人在服务器上是两个进程：**worker** 负责收消息、判断、排队和把回复发出去；**agent** 负责领取轮次、组装提示词、跑模型和工具。两者不直接调用对方，而是通过轮次协调器（`bridge/turn_coordinator.py`）在 `turn_state.json` 里交接：worker 发布轮次，agent 领取并提交回复，worker 再把回复发出去。
+
+每个源文件只做一件事，文件名就是职责，单个文件一般不超过 30 KB：
+
+| 想改什么 | 打开这些文件 |
+|---|---|
+| 收到的消息、图片、发送回执 | `transport/official_lane.py`（worker 主循环）、`official_transport.py`（官方 QQ）、`onebot_websocket.py`（OneBot） |
+| 要不要回、追问合并、冷场主动说话 | `bridge/daemon_ingress.py`（入站）、`daemon_directed.py`（@ 与私聊）、`conversation_scheduler.py` 与 `scheduler_*.py`（打分和窗口）、`daemon_proactive.py`（冷场） |
+| 排队、领取、提交、每人限额 | `bridge/turn_publishing.py`、`turn_claims.py`、`turn_commit.py`、`turn_quotas.py`；它们是 `TurnCoordinator` 的组成部分 |
+| 提示词内容 | `prompt/prompt_context.py`（拼装）、`turn_context.py`（每轮上下文）、`turn_guidance.py`（风格与场景提示）、`context_memory.py`（记忆与风格示例） |
+| 回复走哪个模型、要不要带工具 | `models/turn_decision.py`（决策模型，由 `ops/cloud_service.py` 传入提示词层）、`models/reply_lanes.py`、`models/vertex_route.py` |
+| 模型回合与工具循环 | `models/vertex_turn.py`（一轮的请求、重试、工具循环）、`vertex_session.py`（单个工具的执行）、`vertex_declarations.py`（工具声明） |
+| 工具本身 | `tools/qq_cli_calls.py`（工具分派）、`bilibili_video.py`（看 B 站）、`image_validation.py`（图片校验）等 |
+| 回复后的复盘、印象与好感 | `curation/impression_events.py`、`impression_scoring.py`、`review_backfill.py` |
+| 视频机器人 | `bili_companion/runtime/watcher.py` 与 `watcher_*.py`（巡视主循环）、`cognition/live.py` 与 `live_*.py`（观察与决策）、`runtime/qq_request.py`（替 QQ 看视频） |
+
+更完整的“功能 → 源码”对照、各层职责和拆分说明见 [架构说明](docs/architecture.md)。
+
+### 出了问题怎么查
+
+- **一条命令看一轮的全过程**：`hakimi trace --at "2026-12-06 18:48" --tz UTC` 把收发、调度、模型请求、网关记账、每次工具调用和视频机器人的请求按时间排成一条线；`--trigger <ID>` 只看某一轮。只输出时间、状态、错误码这类元数据，不输出聊天内容。
+- **工具调用都有记录**：模型每调用一次工具，`state/tool_calls.jsonl` 写一行：工具名、成功与否、错误码、耗时、通道和模型；工具可以附带只给日志看的诊断信息（模型看不到），例如视频总结失败时具体是哪个账号、哪一步、什么错误码。
+- **账号与配置对照**：在 `bili_companion/` 下运行 `PYTHONPATH=src python -m bili_companion.runtime.profiles --config <watcher.json>`，列出视频机器人每个模型配置实际用的账号指纹、模型和用途，并标出名字与用途对不上的配置。
+- 各状态文件存什么、哪个目录是正式环境，见 [排查与状态文件地图](docs/diagnostics.md)。
 ## 单 API 开箱与独立模块开关
 
 为了既能“填一个 Key 就能用”，又兼容生产环境给不同职责挂不同模型与外部 Agent，所有辅助能力统一由实例目录下的 `aux_config.json` 与 `/setup.html` 面板的 **「高级与独立 API」** 管理：
@@ -191,6 +220,7 @@ python -m venv .venv; .venv\Scripts\pip install -e .[pet]
 hakimi modules                 # 已安装 / 已启用的模块（受 aux_config.json 与模块开关共同控制）
 hakimi arch                    # 查看七层代码架构分布与模块规模
 hakimi arch --check            # 静态检查导入方向（防止下层逆向依赖上层）
+hakimi trace --at "YYYY-MM-DD HH:MM" --tz UTC   # 把某一时刻前后的一轮对话串成时间线（只含元数据）
 hakimi setup status            # 已配置的项目（不显示密钥）
 hakimi gateway status          # 模型网关：上游、模型映射、本月请求数与估算花费
 hakimi gateway models          # 列出上游 Key 可用的模型
@@ -233,7 +263,8 @@ cd bili_companion && PYTHONPATH=src python -m unittest discover -s tests
 ## 文档
 
 - [模块说明](docs/modules.md)：每个模块装什么、启动哪些服务、互相怎么共享记忆
-- [架构说明](docs/architecture.md)：七层架构、导入方向与核心目录映射；README 里的示意图由 `docs/assets/diagrams.py` 生成
+- [架构说明](docs/architecture.md)：七层架构、导入方向、功能到源码的对照与大文件拆分；README 里的示意图由 `docs/assets/diagrams.py` 生成
+- [排查与状态文件地图](docs/diagnostics.md)：每个状态文件记录什么，`hakimi trace` 怎么用
 - [模型网关](docs/gateway.md)：模型映射、单价与月度上限、代理、兼容地址
 - [配置说明](docs/configuration.md) · [功能一览](docs/features.md) · [联网搜索路由](docs/search-routing.md)
 - [记忆与自传联动](docs/memory_operation.md) · [日记](docs/diary_operation.md) · [数学排版](docs/math_tool.md) · [B 站视频观察](docs/bilibili_video_operation.md) · [备用模型](docs/fallback_operation.md) · [语音](docs/voice.md)

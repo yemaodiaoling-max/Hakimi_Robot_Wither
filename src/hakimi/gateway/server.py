@@ -34,7 +34,7 @@ from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import ProxyHandler, Request, build_opener
 
-from hakimi.models.vertex_model import retired_flash
+from hakimi.core.retired_models import retired_flash
 from hakimi.gateway.config import (
     CA_NAME,
     CONFIG_NAME,
