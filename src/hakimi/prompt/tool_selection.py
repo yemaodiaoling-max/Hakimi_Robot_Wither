@@ -93,9 +93,10 @@ LITE_CORE = ('reply.send', 'reply.skip', 'members.mention', 'memory.read', 'memo
              'memory.social_append', 'memory.remember', 'web.search', 'web.read', 'tools.list', 'tools.call')
 DISPATCH = 'tools.call'
 # Tools that keep a turn on Hydrogen instead of downgrading to lite when picked.
-LITE_PASSIVE_TOOLS = frozenset({'stickers.list', 'stickers.collect'})
+LITE_PASSIVE_TOOLS = frozenset({'stickers.list', 'stickers.collect', 'images.list', 'image.read'})
 MENTION_REQUEST = re.compile(
-    r'(?:^|[\s，。！？,!?]|去|来|帮我|帮忙|快|再|顺便)(?:@|at|艾特)\s*(?:一下|下|他|她|它|那位|[^\s，。！？,!?]{1,12})'
+    r'(?:去|来|帮我|帮忙|快|再|顺便)?(?:@|at|艾特)\s*(?:一下|下)'
+    r'|(?:去|帮我|帮忙|替我)(?:@|at|艾特)\s*[^\s，。！？,!?]{1,12}'
     r'|(?:叫|喊|艾特|at)一下[^\s，。！？,!?]{1,12}'
     r'|\bmembers\.mention\b', re.I
 )

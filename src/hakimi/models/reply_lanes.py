@@ -22,12 +22,11 @@ DEEP_FALSE = '日常闲聊或一般问答'
 # research, tool actions (@mention/files/diary/media) and cross-group recall
 # stay on Hydrogen.  The wake-time clock is in every prompt, so time conversion
 # still counts as everyday chat.
-LIGHT_QUESTION = ('哈基米要接的最新消息（带→的那条，没有就看最后几条）属于纯口语日常闲聊吗？'
-                  '比如寒暄、接梗、闲聊吐槽、生活小事、简单常识、换算时间，只发普通文字回复就能接好；'
-                  '需要专业知识、严谨推理、上网查资料、@某位群友、看图/看视频、查记忆/翻记录、'
-                  '或执行发文件/日记/日报等工具操作的不算。')
-LIGHT_TRUE = '纯口语日常闲聊，直接回几句就够'
-LIGHT_FALSE = '需要专业知识、推理、查资料或调用操作工具（如@人/看图/查记忆）'
+LIGHT_QUESTION = ('哈基米要接的最新消息（带→的那条，没有就看最后几条）属于日常聊天吗？比如寒暄、接梗、闲聊吐槽、'
+                  '生活小事、简单常识、换算时间，用口语聊几句就能接好（可以多说几句）；'
+                  '需要专业知识、严谨推理、上网查资料或明确要求@某位群友的不算。')
+LIGHT_TRUE = '日常聊天，口语聊几句就够'
+LIGHT_FALSE = '需要专业知识、严谨推理、查资料或要求@别人'
 
 # Rule reasons the decision model may overrule; anything else is explicit.
 GUESSED = frozenset({
@@ -54,7 +53,8 @@ def askable(claim: dict | None, cfg: dict) -> bool:
 
 import re
 
-_BOT_AT_PREFIX = re.compile(r'^(?:\[CQ:at,qq=[^\]]+\]\s*|@(?:哈基米|9000000000000000001)\s*)+')
+_QUOTE_PREFIX = re.compile(r'(?:\[引用[^\]]*\]|\[CQ:reply,[^\]]*\])\s*')
+_BOT_AT_TOKEN = re.compile(r'(?:\[CQ:at,qq=9000000000000000001\]|@(?:哈基米|9000000000000000001))\s*')
 _RECALL_PERSON_RE = re.compile(r'认识|记得|认得|印象|了解|是谁')
 # Only explicit action/recall prompt hints hold on Hydrogen; passive hints like
 # social_memory_opportunity (memory.social) or own_diary_memory (diary.read) never block lite.
@@ -79,7 +79,7 @@ def lite_block_reason(data: dict, context: dict, claim: dict | None, routed_tool
             match = rows[-1]
         if isinstance(match, dict):
             target_text = str(match.get('text') or '')
-    stripped = _BOT_AT_PREFIX.sub('', target_text.strip()).strip()
+    stripped = _BOT_AT_TOKEN.sub('', _QUOTE_PREFIX.sub('', target_text.strip())).strip()
     if stripped and MENTION_REQUEST.search(stripped):
         return 'mention_request'
     notes = context.get('scoped_memory_data') or ()

@@ -359,7 +359,25 @@ class ReplyLaneTests(unittest.TestCase):
             self.assertEqual(result['lane'], 'standard')
             self.assertEqual(claim['task_model_routing'], HYDROGEN_ROUTE)
 
-        # Passive background hints (memory.social / diary.read) must NOT block everyday banter from lite.
+        # Quote-replies mentioning @哈基米 or passive image.read from earlier stickers must NOT block lite.
+        client = Mock()
+        values = {turn_decision.tool_key(name): .1 for name in ROUTE_HINTS}
+        values[turn_decision.tool_key('image.read')] = .91
+        values.update(deep=.01, light=.92)
+        client.decide.return_value = {k: {'type': 'noul', 'noul': v} for k, v in values.items()}
+        claim = {'payload': {'trigger_id': 't_quote'}, 'task_model_routing': dict(HYDROGEN_ROUTE)}
+        ctx = {'recent_context_messages': [{'message_id': '1', 'user_id': '5', 'nickname': '小王',
+                                            'text': '[引用消息(id=99)] @哈基米 那确实很神人了（）'}],
+               'reply_target': {'message_id': '1', 'user_id': '5'}}
+        (self.base / 'aux_config.json').write_text(json.dumps({'decision': CFG, 'tool_layout': {'mode': 'slim'}}))
+        result = turn_decision.apply({'session_key': 'group:7', 'wake_mode': '即时唤醒(被@/私聊)'},
+                                     self.base, ctx, claim, client=client)
+        self.assertNotIn('lite_blocked', result)
+        self.assertEqual(result['lane'], 'lite')
+        self.assertEqual(claim['task_model_routing']['model'], LITE)
+        (self.base / 'aux_config.json').write_text(json.dumps({'decision': CFG, 'tool_layout': {'mode': 'full'}}))
+
+                # Passive background hints (memory.social / diary.read) must NOT block everyday banter from lite.
         client = Mock()
         client.decide.return_value = {'deep': {'type': 'noul', 'noul': .01}, 'light': {'type': 'noul', 'noul': .97}}
         claim = {'payload': {'trigger_id': 't_pass'}, 'task_model_routing': dict(HYDROGEN_ROUTE),
