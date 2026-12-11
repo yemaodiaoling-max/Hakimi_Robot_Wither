@@ -144,7 +144,7 @@ def cmd_reply(args: argparse.Namespace) -> int:
         "owner": owner_text,
         "pet": text,
         "private": is_private,
-        "at": time.time(),
+        "at": last_pending.get("at"),
     })
     ctx["recent_turns"] = recent_turns[-3:]
     save_agy_context(ctx)

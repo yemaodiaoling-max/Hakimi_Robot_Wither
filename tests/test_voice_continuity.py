@@ -1,4 +1,5 @@
 """Other people get the same cat's voice and a coarse, detail-free line about her day."""
+from datetime import datetime
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -64,10 +65,28 @@ class PublicDesktopTests(unittest.TestCase):
         now = time.time()
         make_db(self.base, [("桌宠阶段脉络", ARC, now - 600)])
         moment = pc._public_desktop_moment(self.base, now)
-        self.assertEqual(moment["my_day"], "刚才我一直趴在" + pc.OWNER_SHORT + "电脑桌面上陪他，他在吃东西、刷B站视频、忙学习上的正事")
+        self.assertIn("吃东西、刷B站视频、忙学习上的正事", moment["my_day"])
         for secret in ("算法大赛", "格点", "星原", "科研", "13:10", "《"):
             self.assertNotIn(secret, moment["my_day"])
         self.assertIn("嘴硬带过", moment["guidance"])
+
+    def test_overnight_summary_keeps_its_own_date_beside_a_newer_record(self):
+        night = datetime(2026, 12, 10, 23, 10, tzinfo=pc.CHAT_ZONE).timestamp()
+        morning = datetime(2026, 12, 11, 6, 45, tzinfo=pc.CHAT_ZONE).timestamp()
+        make_db(self.base, [("桌宠阶段脉络", ARC, night),
+                            ("桌宠实时想法", "刚才打开日历", morning - 60)])
+        context = pc._desktop_pet_continuity(self.base, "private:42", morning)
+        self.assertIn("摘要整理于昨天 2026-12-10 23:10", context["recent_desktop_context"])
+        self.assertIn("记录于今天 2026-12-11 06:44", context["fresh_desktop_moment"])
+        turn = {"session_key": "private:42", "reply_target_message_id": "1",
+                "recent_context_messages": [dict(OWNER, session_key="private:42")]}
+        with patch("hakimi.prompt.turn_context.is_admin_turn", return_value=True):
+            rendered = pc.build_context(turn, self.base, morning)["desktop_pet_continuity"]
+        self.assertEqual(rendered, context)
+        public = pc._public_desktop_moment(self.base, morning)["my_day"]
+        self.assertIn("昨天的桌宠记录", public)
+        self.assertNotIn("刚才", public)
+        self.assertNotIn("23:10", public)
 
     def test_private_or_stale_observations_say_nothing(self):
         now = time.time()

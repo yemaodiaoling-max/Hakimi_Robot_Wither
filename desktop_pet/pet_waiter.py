@@ -180,7 +180,7 @@ def render_prompt(
         if clean_titles:
             lines.append(f"- 期间窗口切换: {' -> '.join(clean_titles)}")
     if turns == 0 and rolling_summary:
-        lines.append(f"- 上任接力摘要: {rolling_summary}")
+        lines.append(f"- 历史接力摘要（活动日期以原记录为准，时间不明时只作背景）: {rolling_summary}")
 
     if has_multi_frames:
         lines.append(

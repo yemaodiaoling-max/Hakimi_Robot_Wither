@@ -52,6 +52,13 @@ from hakimi.prompt.turn_lease import activate_context  # noqa: F401
 from hakimi.prompt.turn_context import build_context  # noqa: F401
 
 
+def _desktop_record_time(at, now):
+    stamp = datetime.fromtimestamp(at, CHAT_ZONE)
+    days = (datetime.fromtimestamp(now, CHAT_ZONE).date() - stamp.date()).days
+    day = {0: "今天", 1: "昨天"}.get(days, stamp.strftime("%m月%d日"))
+    return f"{day} {stamp:%Y-%m-%d %H:%M %Z}"
+
+
 def _desktop_pet_continuity(base: Path, session: str, now: float) -> dict | None:
     db_path = Path(base) / "state/memory.sqlite3"
     if not db_path.exists():
@@ -63,9 +70,9 @@ def _desktop_pet_continuity(base: Path, session: str, now: float) -> dict | None
         rows = db.execute(
             "SELECT key, text, at FROM records "
             "WHERE channel='desktop_pet' AND session='" + owner_session().replace("'", "") + "' "
-            "AND kind='episode' AND state='active' AND at>=? "
+            "AND kind='episode' AND state='active' AND at BETWEEN ? AND ? "
             "ORDER BY at DESC, id DESC LIMIT 6",
-            (float(now) - 86400,),
+            (float(now) - 86400, now),
         ).fetchall()
         is_group = str(session or "").startswith("group:")
         latest_realtime = None
@@ -78,25 +85,25 @@ def _desktop_pet_continuity(base: Path, session: str, now: float) -> dict | None
                 continue
             age_sec = max(0.0, float(now) - float(row_at or now))
             if k == "桌宠实时想法" and latest_realtime is None and age_sec <= 10800:
-                latest_realtime = (text, age_sec)
+                latest_realtime = (text, row_at)
             elif k == "桌宠阶段脉络" and latest_arc is None:
-                latest_arc = text
+                latest_arc = (text, row_at)
         if not latest_realtime and not latest_arc:
             return None
         out = {}
         if latest_realtime:
-            rt_text, age_sec = latest_realtime
-            age_min = max(1, int(age_sec // 60))
-            out["fresh_desktop_moment"] = f"({age_min}分钟前) {rt_text[:170]}"
+            rt_text, at = latest_realtime
+            out["fresh_desktop_moment"] = f"记录于{_desktop_record_time(at, now)}：{rt_text[:170]}"
         cap = 160 if is_group else 180
-        out["recent_desktop_context"] = (
-            latest_arc[:cap] if latest_arc else latest_realtime[0][:cap]
-        )
+        text, at = latest_arc or latest_realtime
+        label = "摘要整理于" if latest_arc else "记录于"
+        out["recent_desktop_context"] = f"{label}{_desktop_record_time(at, now)}：{text[:cap]}"
         out["guidance"] = (
-            f"同魂近况：这就是你刚在{OWNER_SHORT}电脑桌面上陪他的经历，聊天或被问记不记得他时可自然顺口带出一点生活细节（如正在看的书/算法/熬夜），群聊中全程略过私密窗口与他人私聊。"
-            if is_group else
-            f"同魂近况：这就是你刚在{OWNER_SHORT}电脑桌面上陪他的经历，直接自然接续。"
+            "这是过去的桌宠记录。按各条互动时间回忆；原话里的‘刚刚’和‘正在’以当时为准。"
+            "整理和同步时间只说明何时记下，各项活动的发生时间以原记录为准；时间不明时说以前见过。"
         )
+        if is_group:
+            out["guidance"] += "群聊中略过私密窗口与他人私聊。"
         return out
     except (OSError, sqlite3.Error, ValueError):
         return None
@@ -140,9 +147,9 @@ def _public_desktop_moment(base: Path, now: float) -> dict | None:
         row = db.execute(
             "SELECT text, at FROM records "
             "WHERE channel='desktop_pet' AND session=? AND kind='episode' AND state='active' "
-            "AND key IN ('桌宠阶段脉络','桌宠实时想法') AND at>=? "
+            "AND key IN ('桌宠阶段脉络','桌宠实时想法') AND at BETWEEN ? AND ? "
             "ORDER BY (key='桌宠阶段脉络') DESC, at DESC, id DESC LIMIT 1",
-            (owner_session(), float(now) - _PUBLIC_DESKTOP_MAX_AGE),
+            (owner_session(), float(now) - _PUBLIC_DESKTOP_MAX_AGE, now),
         ).fetchone()
     except (OSError, sqlite3.Error, ValueError):
         return None
@@ -155,11 +162,13 @@ def _public_desktop_moment(base: Path, now: float) -> dict | None:
     if _DESKTOP_PRIVATE_LEAK_RE.search(text) or re.search(r"私聊|单聊|微信", text):
         return None
     activities = public_desktop_activities(text)[:3] or ["忙自己电脑上的事"]
-    when = "刚才" if max(0.0, float(now) - float(row[1] or now)) <= 5400 else "今天早些时候"
+    record_day = datetime.fromtimestamp(row[1], CHAT_ZONE).date()
+    today = datetime.fromtimestamp(now, CHAT_ZONE).date()
+    when = "今天" if record_day == today else "昨天"
     return {
-        "my_day": f"{when}我一直趴在{OWNER_SHORT}电脑桌面上陪他，他在" + "、".join(activities),
+        "my_day": f"{when}的桌宠记录里提到，我在{OWNER_SHORT}电脑桌面上陪他时见过他" + "、".join(activities),
         "guidance": (
-            "这是你今天自己的经历，只有这几件粗略的事。被问近况或聊到相关话题时可以第一人称顺口提一句；"
+            "记录可能回顾更早的活动，按过去的经历提起，活动时间不明时只说以前见过。"
             "对方追问他具体看了什么、玩了什么、研究什么、和谁聊天时嘴硬带过，不编细节也不细说。"
         ),
     }

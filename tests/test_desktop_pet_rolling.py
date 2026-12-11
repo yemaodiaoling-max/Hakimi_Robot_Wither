@@ -25,6 +25,17 @@ _execute_server_tool = pet_mod._execute_server_tool
 
 
 class DesktopPetRollingTests(unittest.TestCase):
+    def test_sync_preserves_turn_time_and_marks_undated_history(self):
+        with patch.object(pet_mod, "_execute_server_tool") as remember:
+            _sync_desktop_thought_to_memory(recent_turns=[
+                {"owner": "旧记录", "pet": "翻过一页"},
+                {"at": 1796961600, "owner": "看日历", "pet": "标了日期"},
+            ])
+        note = remember.call_args.args[1]["note"]
+        self.assertIn("[2026-12-11 04:00 UTC] ", note)
+        self.assertIn("[时间未记录] ", note)
+        self.assertLess(note.index("看日历"), note.index("旧记录"))
+
     def test_evicted_slice_consolidation_preserves_steady_window(self):
         # State currently has 8 turns (16 messages)
         history = []

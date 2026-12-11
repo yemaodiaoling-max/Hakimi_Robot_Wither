@@ -741,13 +741,13 @@ def _consolidate_evicted_slice(state: dict, evicted_history: list, model: str = 
     dialogue_lines = []
     for item in filtered_history:
         role_label = (f"主人({OWNER_SHORT})" if OWNER_SHORT != "主人" else "主人") if item.get("role") == "user" else "哈基米"
-        dialogue_lines.append(f"{role_label}: {item.get('text', '')[:300]}")
+        dialogue_lines.append(f"[{_interaction_time(item)}] {role_label}: {item.get('text', '')[:300]}")
     transcript = "\n".join(dialogue_lines)
     prev_summary = state.get("rolling_summary", "")
     prompt = (
         "你是哈基米的恒定水位滑动窗口整理模块。以下是一批刚刚滑出当前短期窗口的对话记录：\n"
         "1. 如果其中包含值得长期保留的主人新计划、偏好、约定或共同事项，请调用 `memory_remember` 保存（最多调用 2 次；若全是普通闲聊则无需调用）。\n"
-        "2. 最后输出一段不超过 180 字的简练中文『接力摘要』，与上一轮接力摘要融合成最新连贯脉络，供后续窗口继续接力。\n"
+        "2. 最后输出一段不超过 180 字的简练中文『接力摘要』，保留各段经历的日期；只有记录明确交代时才写活动发生时间，旧摘要中时间不明的经历保持为过去。\n"
         "（注意：严禁将主人与他人的私聊/单聊内容写入 memory_remember 或写进接力摘要）\n\n"
         f"【上一轮接力摘要】：{prev_summary or '无'}\n"
         f"【刚滑出窗口的对话记录】：\n{transcript}"
@@ -796,7 +796,7 @@ def _consolidate_evicted_slice(state: dict, evicted_history: list, model: str = 
     just_scrolled = []
     for h in filtered_history[-2:]:
         role_lbl = "主人" if h.get("role") == "user" else "哈基米"
-        just_scrolled.append(f"[刚滑出] {role_lbl}: {str(h.get('text', ''))[:50]}")
+        just_scrolled.append(f"[刚滑出] [{_interaction_time(h)}] {role_lbl}: {str(h.get('text', ''))[:50]}")
     state["just_scrolled_out"] = just_scrolled
 
     return {"consolidated": True, "saved_memories": saved_count, "summary": summary_text}
@@ -857,10 +857,11 @@ def handle_chat(req: dict) -> dict:
     contents: list[dict] = []
     for h in state["history"][-16:]:
         role = "user" if h.get("role") == "user" else "model"
-        contents.append({"role": role, "parts": [{"text": str(h.get("text", ""))}]})
+        contents.append({"role": role, "parts": [{"text": f"[历史互动 {_interaction_time(h)}] {h.get('text', '')}"}]})
 
     envelope = {
         "current_time": now_snap,
+        "time_guidance": "历史互动按各自时间理解。屏幕上显示的旧消息、文件或照片，其内容发生时间以画面证据为准；仅看到画面不能确定活动时间。",
         "wake_mode": "被动看屏幕观察(物理禁用一切电脑操作工具)" if mode == "peek" else "主人主动桌宠对话",
         "owner_active_window_title_untrusted": window_title or "未知窗口",
         "quantitative_context_status": {
@@ -1003,7 +1004,7 @@ def handle_chat(req: dict) -> dict:
     else:
         compact_user = f"[看屏幕: {window_title or '桌面'}]"
     is_priv = _is_private_chat_observation(window_title, compact_user, reply_text)
-    state["history"].append({"role": "user", "text": compact_user[:500], "at": time.time(), "window": window_title, "private": is_priv})
+    state["history"].append({"role": "user", "text": compact_user[:500], "at": now_snap["unix_seconds"], "window": window_title, "private": is_priv})
     state["history"].append({"role": "model", "text": reply_text[:800], "at": time.time(), "window": window_title, "private": is_priv})
     state["turns"] = len(state["history"]) // 2
     state["context_tokens"] += estimate_tokens(compact_user) + estimate_tokens(reply_text) + 200
@@ -1051,6 +1052,7 @@ def handle_chat(req: dict) -> dict:
                     continue
                 recent_pairs.append({
                     "window": str(hist[idx].get("window") or window_title or ""),
+                    "at": hist[idx].get("at"),
                     "owner": str(hist[idx].get("text", "")),
                     "pet": str(hist[idx + 1].get("text", "")),
                     "private": False,
@@ -1164,6 +1166,16 @@ def _extract_sync_topics(window_title: str, reply_text: str) -> list[str]:
     return base_topics[:6]
 
 
+def _interaction_time(item):
+    at = item.get("at")
+    if type(at) in (int, float) and at > 0:
+        try:
+            return datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        except (ValueError, OSError, OverflowError):
+            pass
+    return "时间未记录"
+
+
 def _sync_desktop_thought_to_memory(
     *,
     window_title: str = "",
@@ -1203,12 +1215,11 @@ def _sync_desktop_thought_to_memory(
             max_p = 75 if idx == 0 else 36
             o_part = f"{OWNER_SHORT}:{owner_msg[:max_o]}" if owner_msg else "看屏幕"
             p_part = f"我吐槽:『{pet_msg[:max_p]}』" if pet_msg else ""
-            snippets.append(f"{o_part}->{p_part}".strip("->"))
-        snippets.reverse()
+            snippets.append(f"[{_interaction_time(item)}] {o_part}->{p_part}".strip("->"))
         joined = " | ".join(s for s in snippets if s)
         if joined:
             win_label = clean_win[:30] or "桌面"
-            prefix = f"[桌宠实时心里话] 刚在{OWNER_SHORT}电脑桌面(窗口:{win_label})陪他："
+            prefix = f"[桌宠实时心里话] 桌面互动，由近到远(窗口:{win_label})陪他："
             realtime_note = (prefix + joined)[:205]
             topics = _extract_sync_topics(clean_win, clean_reply)
             results["realtime"] = _execute_server_tool("memory_remember", {
