@@ -76,6 +76,16 @@ class DrawingFallbackDelivery(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(segments), 1)
                 self.assertIsNotNone(drawing_in(segments[0]))
 
+    async def test_capability_question_queues_only_a_text_answer(self):
+        reply = '可以画，你想画什么？'
+        runner, painter, segments = await self.exercise(
+            [{'action': 'reply', 'text': reply}], user_text='你有生图工具吗？')
+        runner.assert_called_once()
+        self.assertIn('已配置生图工具', runner.call_args.args[0])
+        self.assertNotIn(TOOL, runner.call_args.args[0])
+        painter.assert_not_called()
+        self.assertEqual(segments, [[reply]])
+
     async def test_successful_tool_queues_once_without_repair(self):
         runner, painter, segments = await self.exercise([DRAW])
         runner.assert_called_once()

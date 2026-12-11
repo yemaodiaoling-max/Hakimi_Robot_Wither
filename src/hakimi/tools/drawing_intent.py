@@ -40,6 +40,12 @@ _DISCUSSION = re.compile(
     r'|(?:会|能|可以|支持)(?:不可以|不能|不会|不会用)?(?:画图|画画|绘画|绘图|生图|生成图片|出图)(?:吗|么|嘛|不|功能)?[。!?！？]*$'
     r'|^(?:你)?(?:会|能|可以|支持)(?:不可以|不能|不会)?(?:画|绘制)(?:吗|么|嘛|不)$'
     r'|(?:只想看|发我|给我发|找|搜索)(?:现成的|你画的|你以前画的|之前的)', re.I)
+_DRAW_ACTION = r'(?:画画|画图|画|绘画|绘图|绘制|生图|出图|生成(?:图片|图像|图))'
+_CAPABILITY = re.compile(
+    rf'^(?:你(?:这边)?|哈基米)?(?:现在|目前|到底|真的)?(?:是不是|不是)?(?:'
+    rf'(?:能不能|会不会|可不可以|能否|是否(?:能|会|可以)|会|能|可以|支持){_DRAW_ACTION}'
+    rf'|(?:有(?:没有)?|没有|是否有|支持)(?:用来)?{_DRAW_ACTION}(?:的)?(?:工具|功能|能力)'
+    rf')(?:吗|嘛|么|不|呢)?$')
 _VERB = (r'(?:重新画|重画|画(?!蛇添足|饼|了|过|间|风|面|家|质|廊|室|展|集|法|作|师|的|得|外|图软件)'
          r'|绘制|绘个|绘一|生(?:成)?图|出(?:一)?个图(?!表)|(?:生成|出|做|整|弄|搓|搞)(?:出)?(?:\s*[一两几]?[张幅]|图)'
          r'|(?:生成|制作|设计|出|做|整|弄|搓|搞)(?=.{0,18}(?:图片|插图|插画|海报|头像|壁纸|封面|图标|logo|表情包)))')
@@ -97,13 +103,19 @@ def _kind(text):
         return 'cancel'
     if not _REPORTED.search(text) and _DRAW_INSTEAD.search(text):
         return 'request'
+    capability = False
     for sentence in re.split(r'[。！？!?；;\n]+', text):
         sentence = sentence.strip()
         if not sentence or _REPORTED.search(sentence):
             continue
         for clause in re.split(r'[，,]+', sentence):
             clause = clause.strip(' ：:')
-            if not clause or _REPORTED.search(clause) or _DISCUSSION.search(clause):
+            if not clause or _REPORTED.search(clause):
+                continue
+            if _CAPABILITY.fullmatch(clause):
+                capability = True
+                continue
+            if _DISCUSSION.search(clause):
                 continue
             if _REFERENCE_ASK.fullmatch(clause):
                 return 'reference'
@@ -114,7 +126,19 @@ def _kind(text):
                 return 'request'
             if _ENGLISH_ASK.match(clause) or _ADDITIONAL_ASK.match(clause):
                 return 'request'
-    return None
+    return 'capability' if capability else None
+
+
+def _asks_capability(row, kind):
+    if kind == 'capability':
+        return True
+    if kind != 'cancel':
+        return False
+    # Cancellation still invalidates requests in this turn and its history.
+    # A separate, direct question can receive the local status as text.
+    text = _QUOTED.sub('某主题', _plain(row.get('text')))
+    return (not text.startswith(('@', '＠')) and not _REPORTED.search(text)
+            and any(_CAPABILITY.fullmatch(clause.strip()) for clause in re.split(r'[，,。！？!?；;\n]+', text)))
 
 
 def _nearby(earlier, later):
@@ -163,7 +187,7 @@ def _reference_subject(rows, target):
             return None
         text = _plain(row.get('text'))
         if row.get('image_paths') or (len(text) >= 2 and not _NON_SUBJECT.fullmatch(text)
-                                     and _kind(text) not in {'cancel', 'followup', 'reference'}):
+                                     and _kind(text) not in {'cancel', 'capability', 'followup', 'reference'}):
             return row
     return None
 
@@ -190,7 +214,8 @@ def _previous_request(rows, index, user, target, session):
         return False
     if drawing:
         return bool(previous.get('message_id') and drawing[1] == request_id(session, previous))
-    return _kind(previous.get('text')) == 'request' or bool(_ART_SUBJECT.fullmatch(_plain(previous.get('text'))))
+    kind = _kind(previous.get('text'))
+    return kind == 'request' or (kind is None and bool(_ART_SUBJECT.fullmatch(_plain(previous.get('text')))))
 
 
 def _merged_sources(payload, session):
@@ -248,8 +273,8 @@ def _merged_request(rows):
     return request
 
 
-def requested(payload):
-    """Return the authoritative request row, or None. History grants no authority."""
+def _turn_intent(payload):
+    """Resolve an active QQ request or a read-only capability question."""
     if (isinstance(payload.get('internal_review'), dict) or payload.get('internal_review')
             or payload.get('cold_topic_request') or payload.get('is_proactive')
             or payload.get('wake_mode') == '冷场主动抛话题'):
@@ -258,7 +283,13 @@ def requested(payload):
     if not isinstance(session, str) or not re.fullmatch(r'(?:group|private):[1-9][0-9]{0,19}', session):
         return None
     if payload.get('merged_followup') is True:
-        return _merged_request(_merged_sources(payload, session))
+        sources = _merged_sources(payload, session)
+        request = _merged_request(sources)
+        if request is not None:
+            return 'request', request
+        if sources and not _directed_elsewhere(sources[-1]) and _asks_capability(sources[-1], _kind(sources[-1].get('text'))):
+            return 'capability', sources[-1]
+        return None
     visible_rows, target = select_context(payload)
     user = str(target.get('user_id', ''))
     message = str(target.get('message_id', ''))
@@ -274,6 +305,8 @@ def requested(payload):
     if index is None:
         return None
     kind = _kind(target.get('text'))
+    if _asks_capability(target, kind):
+        return 'capability', target
     attached = bool(target.get('image_paths') and re.search(r'(?:就画这个|按这个(?:风格|构图)?画)', _plain(target.get('text'))))
     if (kind == 'request' or kind == 'reference' and _reference_subject(visible_rows, target)
             or kind == 'followup' and (attached or _previous_request(rows, index, user, target, session))):
@@ -283,23 +316,53 @@ def requested(payload):
                 break
             if not _directed_elsewhere(row) and _kind(row.get('text')) == 'cancel':
                 return None
-        return target
+        return 'request', target
     return None
 
 
-def availability(payload, base):
-    target = requested(payload)
-    if target is None or not allows_generation(payload, target):
-        return None
+def requested(payload):
+    intent = _turn_intent(payload)
+    return intent[1] if intent and intent[0] == 'request' else None
+
+
+def _configured_state(base):
     from hakimi.tools.drawing import DrawingError, public_settings
     from hakimi.tools.drawing_accounting import cooling_down
     try:
         config = public_settings(base)
     except DrawingError:
-        return None
+        return 'unknown'
     if config.get('enabled') and config.get('has_api_key'):
         return 'cooldown' if cooling_down(base) else 'ready'
+    return 'unavailable'
+
+
+def availability(payload, base):
+    target = requested(payload)
+    if target is not None and allows_generation(payload, target):
+        state = _configured_state(base)
+        if state in {'ready', 'cooldown'}:
+            return state
     return None
+
+
+def prompt_status(payload, base):
+    intent = _turn_intent(payload)
+    if not intent:
+        return None
+    kind, target = intent
+    if kind == 'request':
+        if allows_generation(payload, target) and _configured_state(base) == 'cooldown':
+            return COOLDOWN_NOTE
+        return None
+    state = _configured_state(base)
+    capability = {
+        'ready': '已配置生图工具，可以按明确请求画图。',
+        'cooldown': '已配置生图工具，目前正在冷却。',
+        'unavailable': '当前未启用或未配置好生图工具。',
+        'unknown': '当前无法确认生图工具的可用状态。',
+    }[state]
+    return capability + '对方在询问能力，本轮只用文字回答。'
 
 
 def offered(payload, base):

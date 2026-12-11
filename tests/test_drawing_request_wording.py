@@ -7,9 +7,13 @@ import unittest
 from unittest.mock import Mock, patch
 
 from hakimi.models.dsh_tools import execute
+from hakimi.models.fallback_prompt import fallback_prompt
 from hakimi.models.vertex_session import declarations
+from hakimi.prompt.prompt_context import render_prompt
 from hakimi.prompt.tool_selection import select_names
-from hakimi.tools.drawing_intent import TOOL, requested
+from hakimi.tools.drawing import DrawingError
+from hakimi.tools.drawing_delivery import draw
+from hakimi.tools.drawing_intent import TOOL, prompt_status, requested
 from hakimi.transport.official_routes import RouteStore
 from hakimi.transport.official_transport import OfficialAdapter
 from hakimi.transport.onebot_media import format_clean_message
@@ -32,7 +36,7 @@ class DrawingRequestWording(unittest.TestCase):
         self.base = Path(folder.name).resolve()
         settings = patch('hakimi.tools.drawing.public_settings',
                          return_value={'enabled': True, 'has_api_key': True})
-        settings.start()
+        self.settings = settings.start()
         self.addCleanup(settings.stop)
 
     def assert_offered(self, payload, expected):
@@ -63,6 +67,39 @@ class DrawingRequestWording(unittest.TestCase):
         self.assert_offered(turn(row('帮我出个图', direct_targets=['66', '99'])), True)
         self.assert_offered(turn(row('我同意付费，帮我出个图')), True)
         self.assert_offered(turn(row('帮我出个图'), allow_network=False), False)
+
+    def test_capability_is_text_only(self):
+        for phrase in ('你能画吗', '你有生图工具吗？', '能不能画？', '你能生成图像吗', '你不是有生图工具吗？',
+                       '只用文字回答，你能画吗', '你能画吗？不要花钱', '刚才你说没有生图工具，你到底能画吗？',
+                       '@哈基米✨Gemini，你现在有没有画图的工具？'):
+            with self.subTest(phrase=phrase):
+                payload = turn(row(phrase))
+                self.assertIn('已配置生图工具', prompt_status(payload, self.base))
+                self.assertIsNone(requested(payload))
+                self.assert_offered(payload, False)
+                coordinator = Mock()
+                coordinator.snapshot.return_value = {'owner_token': 'synthetic', 'payload': payload}
+                self.assertEqual(draw(self.base, coordinator, 'synthetic', 'dsh', {'brief': '海边的猫'}),
+                                 {'error': 'drawing_not_requested'})
+        self.assert_offered(turn(row('你能画图吗，帮我画一只猫')), True)
+        for followup in ('再来一张', '把刚才说的画出来'):
+            self.assert_offered(turn(row('你能画图吗', 10), row(followup)), False)
+        for payload in (turn(row('你能画吗', direct_targets=['66'])), turn(row('他说：“你能画吗”')),
+                        turn(row('你能画吗', 10), row('你好')), turn(row('你能画吗'), is_proactive=True),
+                        turn(row('你能画吗'), reply_target_message_id=44)):
+            self.assertIsNone(prompt_status(payload, self.base))
+
+    def test_capability_describes_local_state(self):
+        payload = turn(row('你有生图工具吗'))
+        with patch('hakimi.tools.drawing_accounting.cooling_down', return_value=True):
+            self.assertIn('正在冷却', prompt_status(payload, self.base))
+            self.assert_offered(payload, False)
+        for config in ({'enabled': False, 'has_api_key': True}, {'enabled': True, 'has_api_key': False}):
+            self.settings.return_value = config
+            self.assertIn('未启用或未配置好', prompt_status(payload, self.base))
+            self.assert_offered(payload, False)
+        self.settings.side_effect = DrawingError('settings', 'synthetic')
+        self.assertIn('无法确认', prompt_status(payload, self.base))
 
     def test_bot_can_draw_another_mentioned_member(self):
         self.assert_offered(turn(row('@哈基米✨Gemini帮我画一张[CQ:at,qq=66]的肖像',
@@ -120,12 +157,13 @@ class DrawingRequestWording(unittest.TestCase):
         self.addCleanup(store.close)
         store.set('group_routes', {'TEST_GROUP': {'openid': 'TEST_GROUP', 'local_id': '123', 'active': True}})
         adapter = OfficialAdapter(self.base, {'allow_private_chat': True}, Mock(), store)
-        events = ('GROUP_AT_MESSAGE_CREATE', 'C2C_MESSAGE_CREATE')
-        for index, event_type in enumerate(events):
+        events = [(event, phrase) for event in ('GROUP_AT_MESSAGE_CREATE', 'C2C_MESSAGE_CREATE')
+                  for phrase in ('帮我出个图', '你有生图工具吗？')]
+        for index, (event_type, phrase) in enumerate(events):
             translated = adapter.translate(event_type, {
                 'id': f'SYNTHETIC-{index}', 'group_openid': 'TEST_GROUP',
                 'author': {'member_openid': 'TEST_AUTHOR', 'user_openid': 'TEST_AUTHOR'},
-                'timestamp': datetime.now(timezone.utc).isoformat(), 'content': '帮我出个图',
+                'timestamp': datetime.now(timezone.utc).isoformat(), 'content': phrase,
             })
             with self.assertRaises(StopIteration) as done:
                 translated.send(None)
@@ -135,5 +173,13 @@ class DrawingRequestWording(unittest.TestCase):
                                         post=Mock(), cache_image=Mock(), register_image=Mock(),
                                         normalize_cards=lambda raw: raw)
             self.assertEqual(len(str(event['message_id'])), 19)
-            self.assert_offered(turn(row(text, event['message_id'], author=event['user_id'],
-                                         session=session, self_id=event['self_id'])), True)
+            payload = turn(row(text, event['message_id'], author=event['user_id'],
+                               session=session, self_id=event['self_id']))
+            self.assert_offered(payload, phrase == '帮我出个图')
+            if phrase == '你有生图工具吗？':
+                claim = {'token': 'synthetic', 'payload': payload}
+                for prompt in (render_prompt(payload, self.base, claim, native=True),
+                               render_prompt(payload, self.base, claim), fallback_prompt(payload, self.base)):
+                    self.assertIn('已配置生图工具', prompt)
+                    self.assertIn('本轮只用文字回答', prompt)
+                    self.assertNotIn(TOOL, prompt)
