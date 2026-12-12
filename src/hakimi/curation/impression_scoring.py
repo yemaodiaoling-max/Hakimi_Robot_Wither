@@ -41,6 +41,29 @@ def _daily_capped_affinity(db, scope, target, event_id, now, start, change, impa
     return (change, False) if change <= room else (room, True)
 
 
+def _group_preference_question(db, row):
+    from hakimi.memory.relationship_events import directed, packet
+    from hakimi.social.preference_intent import parse
+
+    intent = parse(row['text'], row['self_id'] if 'self_id' in row.keys() else None)
+    if not intent:
+        return False
+    if not intent['followup']:
+        return True
+    recent = db.execute(
+        "SELECT * FROM records WHERE session=? AND user_id=? AND kind='chat' AND state='active' "
+        "AND at>=? AND (at<? OR (at=? AND id<?)) ORDER BY at DESC,id DESC LIMIT 8",
+        (row['session'], row['user_id'], row['at'] - 120, row['at'], row['at'], row['id']),
+    )
+    for previous in recent:
+        antecedent = parse(previous['text'], previous['self_id'] if 'self_id' in previous.keys() else None)
+        if not antecedent:
+            return False
+        if not antecedent['followup']:
+            return directed(packet(db, previous))
+    return False
+
+
 def _baseline(db,scope,target):
     saved=db.execute('SELECT * FROM impression_scores WHERE scope=? AND target=?',(scope,target)).fetchone()
     if saved:return dict(saved)
@@ -150,6 +173,9 @@ def apply(db,job,packet,item,now, *, direction=None, allow_revision=False):
             return finished('other_addressee', 'unconfirmed_addressee_keep_prior')
     if item.get('kind') != 'relationship':
         item = normalize_event(dict(item, event_type='personal_fact'), event_row['text']); changing = False
+    if scope == 'groups' and any(change > 0 for change in item['host_changes']) and _group_preference_question(db, event_row):
+        item = normalize_event(dict(item, event_type='routine_question'), event_row['text'])
+        return finished('no_change', 'group_preference_question')
     from hakimi.memory.relationship_policy import escalate_negative_changes
     if item.get("host_changes", (0, 0))[0] < 0:
         if allow_revision and "repeat_negative_count" in item:

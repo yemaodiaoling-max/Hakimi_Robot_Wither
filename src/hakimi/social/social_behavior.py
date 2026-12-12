@@ -583,65 +583,73 @@ def _read_judgments(base, person: str, scope: str, session: str,
     if db is None:
         return []
     try:
-        if not _table_exists(db, "social_assessments"):
-            return []
-        params: list[Any] = [HAKIMI_SUBJECT, person]
-        if scope == "group":
-            scope_sql = "session LIKE 'group:%'"
-        else:
-            scope_sql = "session=?"
-            params.append(session)
-        params.append(MAX_JUDGMENTS)
-        try:
-            rows = db.execute(
-                "SELECT * FROM social_assessments "
-                "WHERE subject_id=? AND target_id=? "
-                "AND lower(COALESCE(state,'active')) IN ('active','superseded') "
-                "AND ((lower(provider)='gemini' AND lower(provenance)='gemini_manual') "
-                "OR (lower(provider)='dsh' AND lower(provenance)='dsh_assisted')) "
-                "AND COALESCE(lower(author),'') != 'terra' "
-                "AND " + scope_sql + " "
-                "ORDER BY created_at DESC,id DESC LIMIT ?",
-                params,
-            ).fetchall()
-        except sqlite3.Error:
-            return []
-        judgments = []
-        for row in rows:
-            item = _parse_judgment(row, scope, session, now)
-            if item is not None:
-                judgments.append(item)
-        all_ids = {value for item in judgments for value in item["evidence_ids"]}
-        evidence = _load_evidence(db, all_ids)
-        for item in judgments:
-            evidence_ok = bool(item["evidence_parsed"] and item["evidence_ids"])
-            times = {}
-            identity_ok = True
-            for value in item["evidence_ids"]:
-                row = evidence.get(value)
-                if row is not None:
-                    source_session = str(_safe_value(row, "session", "") or "")
-                    scope_ok = (source_session.startswith("group:") if scope == "group"
-                                else source_session == session)
-                    speaker = str(_safe_value(row, "user_id", "") or "").strip()
-                    involved = speaker == person or person in _direct_targets(_safe_value(row, "direct_targets", ""))
-                    identity_ok = identity_ok and scope_ok and involved
-                if not _evidence_survives(row, scope, session, person, now):
-                    evidence_ok = False
-                    continue
-                at = _optional_timestamp(_safe_value(row, "at", None))
-                if at is not None:
-                    times[value] = at
-            item["identity_ok"] = identity_ok
-            item["evidence_ok"] = evidence_ok
-            item["evidence_times"] = times
-        judgments.sort(key=lambda item: (item["created_at"], item["assessment_id"]), reverse=True)
-        return judgments
+        return _read_judgments_on(db, person, scope, session, now)
     finally:
         try:
             db.close()
         except sqlite3.Error:
             pass
+
+
+def _read_judgments_on(db, person: str, scope: str, session: str,
+                       now: float, *, current_only=False) -> list[dict]:
+    """Reuse the score validation on an already-open read-only snapshot."""
+    if not _table_exists(db, "social_assessments"):
+        return []
+    params: list[Any] = [HAKIMI_SUBJECT, person]
+    if scope == "group":
+        scope_sql = "session LIKE 'group:%'"
+    else:
+        scope_sql = "session=?"
+        params.append(session)
+    if current_only:
+        scope_sql += " AND lower(COALESCE(state,'active'))='active'"
+    params.append(1 if current_only else MAX_JUDGMENTS)
+    try:
+        rows = db.execute(
+            "SELECT * FROM social_assessments "
+            "WHERE subject_id=? AND target_id=? "
+            "AND lower(COALESCE(state,'active')) IN ('active','superseded') "
+            "AND ((lower(provider)='gemini' AND lower(provenance)='gemini_manual') "
+            "OR (lower(provider)='dsh' AND lower(provenance)='dsh_assisted')) "
+            "AND COALESCE(lower(author),'') != 'terra' "
+            "AND " + scope_sql + " "
+            "ORDER BY created_at DESC,id DESC LIMIT ?",
+            params,
+        ).fetchall()
+    except sqlite3.Error:
+        return []
+    judgments = []
+    for row in rows:
+        item = _parse_judgment(row, scope, session, now)
+        if item is not None:
+            judgments.append(item)
+    all_ids = {value for item in judgments for value in item["evidence_ids"]}
+    evidence = _load_evidence(db, all_ids)
+    for item in judgments:
+        evidence_ok = bool(item["evidence_parsed"] and item["evidence_ids"])
+        times = {}
+        identity_ok = True
+        for value in item["evidence_ids"]:
+            row = evidence.get(value)
+            if row is not None:
+                source_session = str(_safe_value(row, "session", "") or "")
+                scope_ok = (source_session.startswith("group:") if scope == "group"
+                            else source_session == session)
+                speaker = str(_safe_value(row, "user_id", "") or "").strip()
+                involved = speaker == person or person in _direct_targets(_safe_value(row, "direct_targets", ""))
+                identity_ok = identity_ok and scope_ok and involved
+            if not _evidence_survives(row, scope, session, person, now):
+                evidence_ok = False
+                continue
+            at = _optional_timestamp(_safe_value(row, "at", None))
+            if at is not None:
+                times[value] = at
+        item["identity_ok"] = identity_ok
+        item["evidence_ok"] = evidence_ok
+        item["evidence_times"] = times
+    judgments.sort(key=lambda item: (item["created_at"], item["assessment_id"]), reverse=True)
+    return judgments
 
 
 # ---------------------------------------------------------------------------

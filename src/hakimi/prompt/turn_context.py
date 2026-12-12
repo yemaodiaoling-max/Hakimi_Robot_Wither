@@ -38,6 +38,7 @@ def build_context(data, base=BASE_DIR, now=None, *, self_history_snapshot=None):
     profile, notes = resolve_profile(session, base)
     images=allowed_images_for_session(session,base,now)[-8:]
     messages, target = select_context(data)
+    preference_rows = messages
     selected_messages = messages
     followups = []
     if data.get('merged_followup'):
@@ -253,6 +254,8 @@ def build_context(data, base=BASE_DIR, now=None, *, self_history_snapshot=None):
         public_pet = _public_desktop_moment(base, now)
         if public_pet:
             context["desktop_pet_public"] = public_pet
+    from hakimi.prompt.preference import apply_preference
+    apply_preference(context, data, preference_rows, target, base, now)
     from hakimi.chat.turn_text import network_allowed
     context['network_policy'] = {'allowed':network_allowed(data,base),'guidance':'本轮禁止联网时不得调用任何公开搜索、网页、视频或替代联网出口；来源追问用web.sources读取本群已送达回复的本地证据。'}
     if data.get('_web_context'):
