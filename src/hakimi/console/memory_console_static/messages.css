@@ -1,1 +1,26 @@
 :root{color-scheme:dark;font-family:system-ui,"Microsoft YaHei",sans-serif;background:#111b28;color:#e7eff5}main{max-width:1040px;margin:auto;padding:32px 20px}a{color:#94dfd0}h1{font-size:32px}section{display:flex;gap:14px;align-items:end;flex-wrap:wrap}label{display:grid;gap:5px;font-size:14px}.check{display:flex;align-items:center;padding:10px}input,select,button{font:inherit;border:1px solid #496175;border-radius:8px;padding:9px;background:#203043;color:inherit}button{cursor:pointer}#status,small{color:#afc1ce}article{border-top:1px solid #334558;padding:12px 4px}b{color:#95cbff;margin-right:12px}article[data-kind=sent] b{color:#92e2b9}article[data-kind=queued] b{color:#ffd18b}article p{margin:6px 0;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6}small{overflow-wrap:anywhere}
+
+main h1 { font-size: 26px; margin: 0 0 16px; }
+main section {
+  display: grid; grid-template-columns: 110px minmax(145px,1fr) 164px minmax(215px,1.4fr) auto auto;
+  gap: 12px; padding: 16px; border: 1px solid var(--shell-line); border-radius: 12px; background: #151b23;
+}
+main label { min-width: 0; color: var(--shell-muted); font-size: 12px; gap: 7px; }
+main :is(input,select,button) { color: var(--shell-text); font-size: 14px; min-width: 0; }
+main label:not(.check) :is(input,select) { width: 100%; }
+main .check { padding-inline: 0; white-space: nowrap; }
+main #refresh { background: var(--shell-accent); color: #20180c; font-weight: 600; padding-inline: 19px; }
+#status { font-size: 13px; font-variant-numeric: tabular-nums; }
+#rows article { padding: 15px 18px; border-color: var(--shell-line); line-height: 1.65; font-size: 14px; }
+#rows article:hover { background: #151b23; }
+#rows article p { max-width: 90ch; }
+#rows article[data-kind=sent] { border-left: 2px solid #55c9a3; background: #132223; }
+@media (max-width: 1040px) {
+  main section { grid-template-columns: repeat(3,minmax(0,1fr)); }
+}
+@media (max-width: 660px) {
+  main section { grid-template-columns: repeat(2,minmax(0,1fr)); padding: 10px; }
+  main section label:nth-child(2), main section label:nth-child(4) { grid-column: 1 / -1; }
+  main section label:nth-child(3) { grid-area: 1 / 2; }
+  #rows article { padding-inline: 10px; }
+}

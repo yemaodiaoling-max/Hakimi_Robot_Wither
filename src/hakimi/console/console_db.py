@@ -100,15 +100,15 @@ def _name_map(db, ids, session=None):
     params = list(ids)
     if session:
         params.append(session)
-    marks = ",".join("?" for _ in ids)
+    # Seek one newest visible card per user, not every nickname in chat history.
+    values = ",".join("(?)" for _ in ids)
     rows = db.execute(
-        "SELECT user_id,nickname,at FROM records WHERE user_id IN (" + marks + ") AND nickname!='' "
-        "AND state!='deleted'" + clause + " ORDER BY at DESC", params,
-    ).fetchall()
-    names = {}
-    for row in rows:
-        names.setdefault(row["user_id"], str(row["nickname"])[:80])
-    return names
+        "WITH wanted(uid) AS (VALUES " + values + ") "
+        "SELECT uid, (SELECT nickname FROM records WHERE user_id=uid AND nickname!='' "
+        "AND state!='deleted'" + clause + " ORDER BY at DESC,id DESC LIMIT 1) AS name FROM wanted",
+        params,
+    )
+    return {row["uid"]: str(row["name"])[:80] for row in rows if row["name"]}
 
 
 def _self_ids(db):

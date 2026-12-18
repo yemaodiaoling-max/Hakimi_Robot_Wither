@@ -18,6 +18,8 @@ import re
 import sqlite3
 import sys
 import time
+from concurrent.futures import Future
+from threading import Lock
 from urllib.parse import parse_qs, urlsplit
 
 from hakimi.social.memory_social import (
@@ -108,6 +110,38 @@ class ConsoleServer(ThreadingHTTPServer):
         self.base = str(Path(base).resolve())
         self.token = token
         self.started_at = time.time()
+        self._pending = {}
+        self._pending_lock = Lock()
+        self._graph_lock = Lock()
+
+    def snapshot(self, loader, values=None):
+        """Share only concurrent reads of the exact same view. Never retain old results."""
+        key = (loader, tuple(sorted((values or {}).items())))
+        with self._pending_lock:
+            pending = self._pending.get(key)
+            if pending is None:
+                self._pending[key] = Future()
+        if pending is not None:
+            return pending.result()
+        try:
+            if loader is graph_payload:
+                # Each graph projects up to 50k interactions. Bound peak memory per console.
+                with self._graph_lock:
+                    result = loader(self.base, values)
+            elif loader is status_payload:
+                result = loader(self.base, self.started_at)
+            elif values is None:
+                result = loader(self.base)
+            else:
+                result = loader(self.base, values)
+            self._pending[key].set_result(result)
+            return result
+        except BaseException as exc:
+            self._pending[key].set_exception(exc)
+            raise
+        finally:
+            with self._pending_lock:
+                del self._pending[key]
 
 
 class ConsoleHandler(BaseHTTPRequestHandler):
@@ -236,7 +270,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 return
             values = {key: item[-1] for key, item in parse_qs(parsed.query, keep_blank_values=True).items()}
             if path == "/api/status":
-                payload = status_payload(self.server.base, self.server.started_at)
+                payload = self.server.snapshot(status_payload)
             elif path == "/api/activity":
                 from hakimi.console.activity import activity_payload
                 payload = activity_payload()
@@ -262,11 +296,11 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                     raise ApiError(400,'invalid_scope','会话类型无效')
                 payload=message_sessions(self.server.base,scope)
             elif path == "/api/groups":
-                payload = groups_payload(self.server.base)
+                payload = self.server.snapshot(groups_payload)
             elif path == "/api/people":
-                payload = people_payload(self.server.base, values)
+                payload = self.server.snapshot(people_payload, values)
             elif path == "/api/graph":
-                payload = graph_payload(self.server.base, values)
+                payload = self.server.snapshot(graph_payload, values)
             elif path == "/api/person":
                 payload = person_payload(self.server.base, values)
             elif path == "/api/relation":

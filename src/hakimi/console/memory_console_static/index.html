@@ -11,13 +11,7 @@
 <body>
   <div id="app">
     <header class="topbar">
-      <div class="brand">
-        <span class="brand-mark">M</span>
-        <div>
-          <div class="brand-title">哈基米 · 数据面板</div>
-          <div class="brand-sub">本地只读 · 真实数据库 · 来源分层</div>
-        </div>
-      </div>
+      <button class="pane-toggle" id="togglePeople" aria-controls="peoplePane" aria-expanded="true" title="展开或收起人物列表">人物</button>
       <nav class="view-nav" aria-label="视图">
         <button type="button" class="nav-button active" data-view="graph">关系面板</button>
         <button type="button" class="nav-button" data-view="library">记忆库</button>
@@ -30,6 +24,11 @@
         <span id="statusText">正在连接…</span>
         <span class="sync-count" id="syncCount"></span>
       </div>
+      <button class="pane-toggle" id="toggleDetails" aria-controls="detailPane" aria-expanded="true" title="展开或收起人物与关系详情">详情</button>
+      <button id="graphFull" type="button" aria-pressed="false" title="切换关系网全屏 (F)">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M1 6V1h5m4 0h5v5m0 4v5h-5m-4 0H1v-5"/></svg>
+        <span>全屏</span>
+      </button>
     </header>
 
     <div class="vertex-budget" id="vertexBudgetBar" role="status" aria-live="polite" hidden></div>
@@ -37,13 +36,13 @@
     <div class="banner" id="banner" hidden></div>
 
     <main class="layout">
-      <aside class="left-panel">
+      <aside class="left-panel" id="peoplePane">
         <div class="panel-heading">
           <h2>人物</h2>
           <span class="muted" id="peopleTotal"></span>
         </div>
         <div class="search-row">
-          <input id="peopleSearch" type="search" autocomplete="off" placeholder="搜索昵称、QQ号或聊天内容">
+          <input id="peopleSearch" type="search" autocomplete="off" placeholder="搜索昵称、QQ号或聊天内容  /" aria-label="搜索人物">
         </div>
         <div class="filter-row">
           <label class="field-label" for="groupFilter">范围</label>
@@ -98,7 +97,7 @@
             <label class="check-control"><input id="labelToggle" type="checkbox" checked> 显示标签</label>
             <div class="zoom-controls" aria-label="缩放">
               <button type="button" id="zoomOut" title="缩小">−</button>
-              <button type="button" id="zoomReset" title="复位缩放与布局">复位</button>
+              <button type="button" id="zoomReset" title="复位缩放与布局" aria-label="复位缩放与布局"><span id="zoomValue">100%</span></button>
               <button type="button" id="zoomIn" title="放大">＋</button>
             </div>
           </div>
@@ -112,7 +111,7 @@
           </div>
           <div class="canvas-footer">
             <span id="graphSummary">加载中…</span>
-            <span class="muted" id="graphHint">默认隐藏边数字；选中人物后仅其相连边显示，取消选择恢复隐藏。拖动平移、滚轮缩放；线不表示单一方向，方向见悬停与右侧详情。</span>
+            <span class="muted" id="graphHint">拖动平移 · 滚轮缩放 · 选中人物看分数 · F 全屏</span>
           </div>
         </div>
 
@@ -184,7 +183,7 @@
 
   <div class="toast" id="toast" hidden></div>
   <script src="/layout.js"></script>
-  <script src="/app.js?v=8.3"></script>
+  <script src="/app.js?v=8.5"></script>
   <script src="/vertex-budget.js"></script>
 </body>
 </html>

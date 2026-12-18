@@ -130,8 +130,10 @@
   window.addEventListener('panel-context-change', updateLinks);
   window.addEventListener('pageshow', updateLinks);
   window.addEventListener('popstate', updateLinks);
-  const observed = document.getElementById('app') || document.querySelector('main');
-  if (observed) new MutationObserver(updateLinks).observe(observed, {childList: true, subtree: true});
+  // Page controllers publish panel-context-change after loading their filters.
+  // Graph animation and log rendering do not affect navigation.
+  const current = shell.querySelector('[aria-current="page"]');
+  if (current) shell.scrollLeft = Math.max(0, current.offsetLeft - (shell.clientWidth - current.offsetWidth) / 2);
   updateLinks();
 
   window.panelSessionName = row => {

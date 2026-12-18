@@ -41,3 +41,26 @@
 .review-footnote { font-size: 11px; color: var(--faint); line-height: 1.9; max-width: 1060px; margin: 22px 4px; }
 .review-page .banner { margin: 0 0 22px; }.review-page #tokenForm { display: grid; gap: 12px; }
 @media (max-width: 900px) { .review-main { padding: 28px 16px; }.review-page .topbar { padding: 16px; }.review-page .brand-sub { display: none; }.review-page .view-nav { order: 3; margin-left: 0; width: 100%; }.review-intro { display: block; }.retention-note { text-align: left; margin-top: 18px; }.review-filters { padding: 18px; }.review-summary { flex-wrap: wrap; } }
+
+.review-page .topbar { min-height: 54px; padding: 8px 24px; }
+.review-page .brand-mark, .review-page .brand-sub, .review-page .view-nav { display: none; }
+#refreshHistory { margin-left: auto; }
+.review-main .review-intro { margin-bottom: 20px; }
+.review-main .review-intro h1 { margin: 0 0 8px; font-size: 26px; }
+.review-table-wrap { max-height: 68dvh; }
+.review-table th { position: sticky; top: 0; color: var(--muted); background: #1b232d; }
+.review-table td { padding-block: 15px; font-size: 13px; }
+.review-filters label { min-width: 0; }
+@media (max-width: 800px) {
+  .review-intro { flex-direction: column; align-items: flex-start; gap: 8px; }
+  .retention-note { text-align: left; }
+  .review-tabs, .review-pager, .review-filters, .review-summary { flex-wrap: wrap; padding-inline: 12px; gap: 10px; }
+  .review-table-wrap { max-height: none; }
+  .review-table, .review-table tbody { display: block; min-width: 0; }
+  .review-table thead { position: absolute; clip-path: inset(50%); height: 1px; overflow: hidden; }
+  .review-table tr { display: grid; grid-template-columns: 1fr 1fr; border-top: 1px solid var(--line); padding: 10px; }
+  .review-table td { border: 0; min-width: 0; padding: 6px; }
+  .review-table td:last-child { grid-column: 1 / -1; }
+  .review-table td:nth-child(3)::before { content: '好感  '; color: var(--muted); }
+  .review-table td:nth-child(4)::before { content: '亲近  '; color: var(--muted); }
+}

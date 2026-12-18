@@ -25,6 +25,29 @@ def familiar_score(stats):
     return score, {"events": events, "days": days, "mutual_days": mutual_days, "reason": reason}
 
 
+def _retained_targets(db, rows):
+    """Look up observed interactions for erased messages in bounded batches."""
+    ids = [r["id"] for r in rows if not str(r["text"] or "").strip()]
+    targets = {}
+    for start in range(0, len(ids), 800):
+        chunk = ids[start:start + 800]
+        marks = ",".join("?" for _ in chunk)
+        try:
+            evidence = db.execute(
+                "SELECT e.record_id,ge.subject,ge.object FROM graph_edge_evidence e "
+                "JOIN graph_edges ge ON e.edge_id=ge.edge_id "
+                "WHERE e.record_id IN (" + marks + ") AND ge.relation='direct_interaction' "
+                "AND ge.state='active'", chunk)
+            for record, subject, obj in evidence:
+                target = str(obj or "").split(":", 1)[-1]
+                if PERSON_ID.fullmatch(target):
+                    targets.setdefault((record, subject), set()).add(target)
+        except sqlite3.Error:
+            # Older stores may lack graph evidence.
+            break
+    return targets
+
+
 def interaction_stats(db, *, session=None, self_ids=(), limit=50000):
     """Aggregate only observable @/reply events into canonical person pairs.
 
@@ -49,35 +72,23 @@ def interaction_stats(db, *, session=None, self_ids=(), limit=50000):
     origins = {}
     for row in rows:
         origins[(row["session"], str(row["origin"]))] = (str(row["user_id"]), row["at"])
+    retained = _retained_targets(db, rows)
     stats = {}
     for row in rows:
         author = str(row["user_id"])
         if not PERSON_ID.fullmatch(author):
             continue
-        refs = _row_targets(row)
-        reply_to = str(row["reply_to"] or "") or _reply_target(row["text"])
+        has_text = bool(str(row["text"] or "").strip())
+        refs = _row_targets(row) if has_text or row["direct_targets"] not in (None, "", "[]") else set()
+        reply_to = str(row["reply_to"] or "") or (_reply_target(row["text"]) if has_text else "")
         if reply_to:
             target = origins.get((row["session"], reply_to))
             if target:
                 refs.add(target[0])
-        if not refs and not str(row["text"] or "").strip():
-            # Retention may erase chat text after the graph projection has
-            # already recorded an observed @/reply.  Recover the endpoint from
-            # that evidence instead of silently dropping the interaction.
-            try:
-                recovered = db.execute(
-                    "SELECT ge.object FROM graph_edges ge "
-                    "JOIN graph_edge_evidence e ON e.edge_id=ge.edge_id "
-                    "WHERE e.record_id=? AND ge.relation='direct_interaction' "
-                    "AND ge.subject=? AND ge.state='active'",
-                    (row["id"], "person:" + author),
-                ).fetchall()
-            except sqlite3.Error:
-                recovered = []
-            for value in recovered:
-                target = str(value[0] or "").split(":", 1)[-1]
-                if PERSON_ID.fullmatch(target):
-                    refs.add(target)
+        if not refs and not has_text:
+            refs.update(retained.get((row["id"], "person:" + author), ()))
+        if not refs:
+            continue
         refs = {value for value in refs if PERSON_ID.fullmatch(value)}
         refs.discard(author)
         author_node = "hakimi" if author in self_set else author

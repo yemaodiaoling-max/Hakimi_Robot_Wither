@@ -87,3 +87,10 @@ details:target, .memory-entry:focus { outline: 2px solid var(--accent); outline-
   .toolbar p { text-align: left; }
   .section-nav .meta { width: 100%; margin-left: 0; }
 }
+
+@media (max-width: 760px) {
+  .activity-page .section-nav { flex-wrap: nowrap; overflow-x: auto; white-space: nowrap; }
+  .section-nav > * { flex-shrink: 0; }
+  .activity-page .toolbar { max-width: 100%; flex-wrap: wrap; }
+  .activity-page .feed h2 { scroll-margin-top: calc(var(--panel-shell-height,58px) + 65px); }
+}

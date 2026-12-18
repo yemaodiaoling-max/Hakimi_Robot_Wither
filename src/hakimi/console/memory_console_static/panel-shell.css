@@ -116,3 +116,20 @@ body > main > a[href="/"], body > main > header > a[href="/"] { display: none; }
   .detail-actions { flex-wrap: wrap; }
 }
 body:has(#graphSvg) #app { height: calc(100dvh - var(--panel-shell-height, 58px)); }
+
+/* Use the same navigation and focus cues on all console pages. */
+.panel-shell a[hidden] { display: none; }
+.panel-shell { overscroll-behavior-x: contain; scroll-padding-inline: 14px; }
+body input:is([type=checkbox],[type=radio]) { min-height: 0; accent-color: var(--shell-accent); }
+body :is(input,select,button,textarea,a):focus-visible { outline: 2px solid var(--shell-accent); outline-offset: 2px; }
+body :is(input,select,textarea):focus { border-color: var(--shell-accent); }
+body :is(input,select,textarea,button):disabled { cursor: not-allowed; }
+body :is(.drawing-field,.field,.pick-meta,.link-main) { min-width: 0; overflow-wrap: anywhere; }
+:root { scrollbar-color: #39495c #10161e; scrollbar-width: thin; }
+@media (max-width: 960px) {
+  .panel-shell { min-height: 49px; scrollbar-width: thin; }
+  .panel-shell a.shell-link { padding-inline: 10px; font-size: 13px; }
+  .panel-shell a.shell-link[aria-current=page]::after { bottom: -5px; }
+  body .page-head { flex-wrap: wrap; gap: 12px; }
+  body .page-head h1 { font-size: 23px; }
+}

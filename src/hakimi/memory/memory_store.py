@@ -82,6 +82,7 @@ class MemoryStore(StoreWriteMixin, StoreEmbeddingMixin, StoreMaintenanceMixin, S
             db.execute("CREATE INDEX IF NOT EXISTS records_origin ON records(session,origin,kind)")
             db.execute("CREATE INDEX IF NOT EXISTS records_original ON records(original_id)")
             db.execute("CREATE INDEX IF NOT EXISTS records_state ON records(state,at)")
+            db.execute("CREATE INDEX IF NOT EXISTS records_console ON records(user_id,at DESC,id DESC,session,kind,state,nickname)")
             db.execute("CREATE TABLE IF NOT EXISTS memory_meta (key TEXT PRIMARY KEY, value TEXT)")
             self._migrate_originals(db)
             # Serialise request ids where the existing database is clean.  Old

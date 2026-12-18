@@ -405,3 +405,68 @@ svg .node .node-label { font-size: 14px; }
 svg .node .node-sub { font-size: 11px; }
 svg .node text { stroke-width: 3px; }
 svg .node.dim { opacity: .45; }
+
+/* A single workspace for the graph, its inspectors and the library. */
+#app .topbar { flex: none; height: 52px; padding: 0 16px; gap: 10px; }
+#app .view-nav { padding: 2px; border-radius: 9px; }
+#app .nav-button { font-size: 13px; padding: 6px 14px; }
+.pane-toggle, #graphFull {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  padding: 6px 12px; font-size: 13px; white-space: nowrap;
+  background: transparent; color: var(--muted); border: 1px solid var(--line);
+}
+.pane-toggle[aria-expanded=true], .pane-toggle:hover { background: var(--panel-2); color: var(--text); }
+#graphFull { color: var(--accent); border-color: #705632; background: #30271c; }
+#graphFull:hover { border-color: var(--accent); }
+#app .layout {
+  --people: clamp(236px,19vw,320px);
+  --detail: clamp(310px,26vw,450px);
+  grid-template-columns: var(--people) minmax(0,1fr) var(--detail);
+}
+#app .layout:has(#peoplePane[hidden]) { --people: 0px; }
+#app .layout:has(#detailPane[hidden]) { --detail: 0px; }
+.center-panel { grid-column: 2; grid-row: 1; container-type: inline-size; }
+#peoplePane { grid-area: 1 / 1; min-width: 0; }
+#detailPane { grid-area: 1 / 3; min-width: 0; }
+#app .vertex-budget { margin: 0; padding: 6px 16px; border-width: 0 0 1px; border-radius: 0; font-size: 12px; }
+#app .canvas-toolbar { gap: 6px 14px; padding: 8px 14px; }
+#app .control-group input, #app .check-control input { min-height: 0; }
+#app .control-group select { min-height: 31px; }
+#zoomReset { font-variant-numeric: tabular-nums; min-width: 57px; }
+#app .canvas-footer { flex-wrap: wrap; gap: 3px 14px; }
+#app .library-toolbar { flex-wrap: wrap; }
+#app .library-toolbar .grow { min-width: min(220px,100%); }
+#app .library-toolbar .grow input { min-width: 0; }
+#app .canvas-wrap { container-type: size; }
+@container (max-height: 365px) {
+  .metric-legend { max-height: 48px; overflow-y: auto; bottom: 6px; }
+}
+@container (max-width: 640px) {
+  #graphHint { display: none; }
+  .control-group input[type=range] { width: 64px; }
+  .control-group { gap: 4px; }
+  #app .canvas-toolbar { gap: 6px 9px; max-height: 145px; overflow: auto; }
+}
+body.graph-full > .panel-shell, .graph-full #app .view-nav, .graph-full #vertexBudgetBar { display: none; }
+body.graph-full #app { height: 100dvh; min-height: 0; }
+body.graph-full { overflow: hidden; }
+@media (max-width: 960px) {
+  #app .layout { --people: 0px; --detail: 0px; position: relative; }
+  #peoplePane, #detailPane { position: absolute; z-index: 5; inset-block: 0; width: min(100%,410px); box-shadow: 0 10px 32px #0008; grid-area: auto; }
+  #peoplePane { left: 0; }
+  #detailPane { right: 0; }
+  #app .live-status { display: none; }
+  #toggleDetails { margin-left: auto; }
+  #app .topbar { gap: 5px; padding-inline: 8px; }
+  #app .nav-button, .pane-toggle, #graphFull { padding-inline: 8px; font-size: 12px; }
+  #app .vertex-budget { max-height: 66px; overflow-y: auto; }
+  #app .library-toolbar select { max-width: 100%; }
+}
+@media (max-width: 380px) {
+  #graphFull svg { display: none; }
+  #app .nav-button, .pane-toggle, #graphFull { padding-inline: 5px; }
+}
+@media (max-height: 560px) {
+  #app .side-note, #graphHint { display: none; }
+  #app .canvas-toolbar { max-height: 82px; overflow: auto; }
+}

@@ -22,7 +22,10 @@ Environment=HAKIMI_GATEWAY_DIR=@GATEWAY@
 Environment=HAKIMI_VIDEO_DIR=@VIDEO@
 ReadWritePaths=@ROOT@ %h/.config/hakimi @GATEWAY@ -@VIDEO@
 MemoryMax=220M
-CPUQuota=45%
+# One core for graph reads when idle. Favor the bot under contention.
+CPUQuota=100%
+CPUWeight=20
+Nice=10
 TasksMax=40
 
 [Install]

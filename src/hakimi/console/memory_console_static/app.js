@@ -459,34 +459,44 @@
   }
 
   async function loadAll() {
-    const [status, groups, people, graph] = await Promise.all([
-      apiGet('/api/status'),
-      apiGet('/api/groups'),
-      apiGet('/api/people', { q: state.peopleQuery, group: state.group, page: 1, page_size: 30 }),
-      apiGet('/api/graph', graphParams())
+    // Make people and filters usable while the full interaction graph is computed.
+    const peopleRequest = ++state.peopleRequest;
+    const graphRequest = ++state.graphRequest;
+    const initialPerson = new URLSearchParams(location.search).get('person');
+    dom.graphSummary.textContent = '正在汇总关系…';
+    await Promise.all([
+      apiGet('/api/status').then(status => {
+        state.version = status.version;
+        updateStatus(status);
+      }),
+      apiGet('/api/groups').then(groups => {
+        state.groups = groups.groups || [];
+        renderGroupOptions();
+      }),
+      apiGet('/api/people', { q: state.peopleQuery, group: state.group, page: 1, page_size: 30 })
+        .then(people => { if (peopleRequest === state.peopleRequest) applyPeople(people); }),
+      apiGet('/api/graph', graphParams()).then(graph => {
+        if (graphRequest === state.graphRequest) setGraph(graph, { reset: true });
+      })
     ]);
-    state.version = status.version;
-    updateStatus(status);
-    state.groups = groups.groups || [];
-    renderGroupOptions();
-    applyPeople(people);
-    setGraph(graph, { reset: true });
     hideTokenGate();
     hideBanner();
-    const person = new URLSearchParams(location.search).get('person');
-    if (person && !state.selectedPerson) await selectPerson(person);
+    if (initialPerson && graphRequest === state.graphRequest && !state.selectedPerson) {
+      await selectPerson(initialPerson);
+    }
   }
 
   async function startPolling() {
     clearTimeout(state.polling);
     const tick = async () => {
       try {
+        if (document.hidden) return;
         const status = await apiGet('/api/status');
         updateStatus(status);
         if (!state.version) {
           state.version = status.version;
         } else if (status.version !== state.version) {
-          const syncedVersion = await refreshAfterChange();
+          const syncedVersion = await refreshAfterChange(status);
           if (syncedVersion) state.version = syncedVersion;
         }
       } catch (error) {
@@ -501,7 +511,7 @@
     state.polling = setTimeout(tick, 5000);
   }
 
-  async function refreshAfterChange() {
+  async function refreshAfterChange(status) {
     if (state.refreshing) return null;
     state.refreshing = true;
     const scrollTop = dom.detailPane.scrollTop;
@@ -513,13 +523,11 @@
     const peopleRequest = ++state.peopleRequest;
     const graphRequest = ++state.graphRequest;
     try {
-      const [status, groups, people, graph] = await Promise.all([
-        apiGet('/api/status'),
+      const [groups, people, graph] = await Promise.all([
         apiGet('/api/groups'),
         apiGet('/api/people', { q: state.peopleQuery, group: state.group, page: state.people.page, page_size: 30 }),
         apiGet('/api/graph', graphParams())
       ]);
-      updateStatus(status);
       state.groups = groups.groups || [];
       renderGroupOptions();
       if (peopleRequest === state.peopleRequest && group === state.group) applyPeople(people);
@@ -611,6 +619,7 @@
       }));
     }
     dom.groupFilter.value = state.groups.some((item) => item.session === current) ? current : '';
+    window.dispatchEvent(new Event('panel-context-change'));
   }
 
   function renderPeople() {
@@ -697,6 +706,8 @@
   }
 
   async function selectPerson(id) {
+    if (state.view === 'graph') togglePane('Details', true);
+    else if (compact.matches) togglePane('People', false);
     updatePersonSelection(id);
     state.selectedEdge = null;
     state.selectedRelation = null;
@@ -1242,6 +1253,7 @@
   }
 
   function updateViewport() {
+    $('zoomValue').textContent = Math.round(state.zoom * 100) + '%';
     if (state.viewportEl) state.viewportEl.setAttribute('transform',
       `translate(${state.panX} ${state.panY}) translate(${WORLD.width / 2} ${WORLD.height / 2}) scale(${state.zoom}) translate(${-WORLD.width / 2} ${-WORLD.height / 2})`);
   }
@@ -1590,6 +1602,7 @@
   }
 
   async function openRelationByIds(left, right) {
+    togglePane('Details', true);
     state.selectedRelation = { left, right };
     updatePersonSelection(null);
     renderSelectedPeople();
@@ -1688,7 +1701,79 @@
     dom.memoryNext.disabled = state.library.page >= state.library.pages;
   }
 
+  // Keep the same SVG, selection and layout when moving between workspaces.
+  const compact = matchMedia('(max-width: 960px)');
+  const workspaces = {
+    wide: new Set(['People', 'Details']), narrow: new Set(), full: new Set()
+  };
+  const focused = () => document.body.classList.contains('graph-full');
+  function panes() {
+    return focused() ? workspaces.full : compact.matches ? workspaces.narrow : workspaces.wide;
+  }
+  function syncPanes() {
+    for (const name of ['People', 'Details']) {
+      const open = panes().has(name);
+      $(name === 'People' ? 'peoplePane' : 'detailPane').hidden = !open;
+      $('toggle' + name).setAttribute('aria-expanded', String(open));
+    }
+  }
+  function togglePane(name, show = !panes().has(name)) {
+    const active = panes();
+    if (compact.matches) active.clear();
+    if (show) active.add(name);
+    else active.delete(name);
+    syncPanes();
+  }
+  function setFull(on) {
+    document.body.classList.toggle('graph-full', on);
+    $('graphFull').setAttribute('aria-pressed', String(on));
+    $('graphFull').querySelector('span').textContent = on ? '退出全屏' : '全屏';
+    syncPanes();
+  }
+  async function toggleFull() {
+    if (focused()) {
+      setFull(false);
+      if (document.fullscreenElement) await document.exitFullscreen();
+    } else {
+      workspaces.full.clear();
+      setFull(true);
+      try { await document.documentElement.requestFullscreen?.(); }
+      catch { /* The in-window workspace also works in embedded browsers. */ }
+    }
+  }
+  function bindWorkspace() {
+    for (const name of ['People', 'Details']) {
+      $('toggle' + name).addEventListener('click', () => togglePane(name));
+    }
+    $('graphFull').addEventListener('click', toggleFull);
+    document.addEventListener('fullscreenchange', () => {
+      if (!document.fullscreenElement && focused()) setFull(false);
+    });
+    compact.addEventListener('change', () => {
+      if (compact.matches) workspaces.full.clear();
+      syncPanes();
+    });
+    document.addEventListener('keydown', event => {
+      if (event.repeat || event.ctrlKey || event.metaKey || event.altKey ||
+          !dom.memoryModal.hidden || !$('tokenGate').hidden) return;
+      if (event.key === 'Escape') {
+        if (focused()) toggleFull();
+        else if (compact.matches) { panes().clear(); syncPanes(); }
+      } else if (!event.target.closest('input,textarea,select,[contenteditable]')) {
+        if (event.key.toLowerCase() === 'f' && !dom.graphView.hidden) toggleFull();
+        if (event.key === '/') {
+          event.preventDefault();
+          if (dom.graphView.hidden) $('memorySearch').focus();
+          else { togglePane('People', true); $('peopleSearch').focus(); }
+        }
+      }
+    });
+    syncPanes();
+  }
+
   function switchView(view) {
+    $('graphFull').hidden = view !== 'graph';
+    if (compact.matches) { panes().clear(); syncPanes(); }
     state.view = view;
     for (const button of document.querySelectorAll('[data-view]')) {
       button.classList.toggle('active', button.dataset.view === view);
@@ -1886,6 +1971,7 @@
       state.labels = dom.labelToggle.checked;
       renderGraph();
     });
+    bindWorkspace();
     dom.zoomIn.addEventListener('click', () => {
       state.zoom = Math.min(2.6, state.zoom + 0.15);
       updateViewport();
